@@ -13,7 +13,7 @@
 
 ## 第一次部署（需要你的帳號）
 
-1. 到 https://console.firebase.google.com 建立專案（例如 `neara-prod`），方案升級為 **Blaze（用多少付多少）**：Cloud Functions 需要。初期用量很小，通常在免費額度內，建議設定預算提醒。
+1. 到 https://console.firebase.google.com 建立專案（已建立：Neara，專案 ID `neara-care`），方案升級為 **Blaze（用多少付多少）**：Cloud Functions 需要。初期用量很小，通常在免費額度內，建議設定預算提醒。
 2. 啟用：Authentication（Email/密碼）、Firestore（位置選 `asia-east1`）、Storage、Cloud Messaging。
 3. 在這個資料夾：
    ```
@@ -28,7 +28,7 @@
    firebase functions:secrets:set AGORA_APP_CERT      # 視訊：同一頁的 App Certificate（只放後端）
    firebase deploy
    ```
-4. 部署完成後，終端機會列出 `api` 的網址（例如 `https://api-xxxx-de.a.run.app`），填到機器人 App「設定 → 後端網址」。
+4. 部署完成後，機器人 App 預設就會連 `https://asia-east1-neara-care.cloudfunctions.net/api`，不用另外填（要換後端才到「設定 → 後端網址」改）。
 5. LINE：在 LINE Developers 建立 Messaging API channel，Webhook URL 填 `lineWebhook` 的網址。
 6. 守護中心帳號：先在 Authentication 新增使用者，再
    `GOOGLE_APPLICATION_CREDENTIALS=金鑰.json node scripts/set-role.js 值班員Email guardian 值班員姓名`

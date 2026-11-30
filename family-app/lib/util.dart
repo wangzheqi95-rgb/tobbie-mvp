@@ -23,7 +23,7 @@ final bigButton = FilledButton.styleFrom(minimumSize: const Size.fromHeight(56),
 
 /// 服務條款與隱私權政策（放在 Firebase Hosting 的 legal/ 底下）。
 /// 建置時可用 --dart-define=NEARA_WEB=https://你的網址 換掉預設值。
-const webBase = String.fromEnvironment('NEARA_WEB', defaultValue: 'https://neara-prod.web.app');
+const webBase = String.fromEnvironment('NEARA_WEB', defaultValue: 'https://neara-care.web.app');
 const termsUrl = '$webBase/legal/terms.html';
 const privacyUrl = '$webBase/legal/privacy.html';
 

@@ -25,7 +25,7 @@
    - `android/app/src/main/AndroidManifest.xml`：`CAMERA`、`RECORD_AUDIO`、`MODIFY_AUDIO_SETTINGS`、`INTERNET`
    - `ios/Runner/Info.plist`：`NSCameraUsageDescription`、`NSMicrophoneUsageDescription`（寫「視訊通話時讓長輩看到你、聽到你」）
 4. `dart pub global activate flutterfire_cli`，再執行 `flutterfire configure`，選 Neara 的 Firebase 專案 → 會產生 `lib/firebase_options.dart`。
-5. `flutter run`（條款網址預設 `https://neara-prod.web.app`，Firebase 專案名稱不同時加 `--dart-define=NEARA_WEB=https://你的專案.web.app`）。
+5. `flutter run`（條款網址預設 `https://neara-care.web.app`，Firebase 專案名稱不同時加 `--dart-define=NEARA_WEB=https://你的專案.web.app`）。
 
 > 注意：這個環境裝不了 Flutter，**家屬 App 還沒有編譯過**。第一次 `flutter run` 如果有錯誤，把訊息貼給我修。
 
