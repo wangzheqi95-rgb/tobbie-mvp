@@ -1,0 +1,115 @@
+/**
+ * 跟 Google／Firebase 打交道的小工具（Cloudflare Workers 上沒有 firebase-admin，所以直接呼叫 REST API）：
+ *  - 服務帳戶（service account）換存取權杖（OAuth access token）
+ *  - 驗證家屬 App 送來的 Firebase 登入憑證（ID token）
+ *  - FCM 推播（HTTP v1）
+ *  - 刪除登入帳號（Identity Toolkit）
+ * 全部只用網頁標準的 fetch 與 WebCrypto。
+ */
+
+const enc = new TextEncoder();
+const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const b64urlJson = (o) => b64url(enc.encode(JSON.stringify(o)));
+const fromB64url = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+
+function pemToDer(pem) {
+  const body = pem.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
+  return Uint8Array.from(atob(body), (c) => c.charCodeAt(0));
+}
+
+/** 讀服務帳戶 JSON（wrangler secret put FIREBASE_SA）。 */
+export function serviceAccount(env) {
+  if (!env.FIREBASE_SA) throw new Error("尚未設定 FIREBASE_SA（服務帳戶金鑰）");
+  const sa = typeof env.FIREBASE_SA === "string" ? JSON.parse(env.FIREBASE_SA) : env.FIREBASE_SA;
+  return { email: sa.client_email, key: sa.private_key, projectId: env.FIREBASE_PROJECT_ID || sa.project_id };
+}
+
+let cachedToken = null; // { token, exp, email }
+
+/** 用服務帳戶簽一張 JWT，向 Google 換 1 小時有效的存取權杖；同一個執行環境內重複使用。 */
+export async function accessToken(env, fetchFn = fetch, nowSec = Math.floor(Date.now() / 1000)) {
+  const sa = serviceAccount(env);
+  if (cachedToken && cachedToken.email === sa.email && cachedToken.exp - 60 > nowSec) return cachedToken.token;
+  const key = await crypto.subtle.importKey("pkcs8", pemToDer(sa.key), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+  const unsigned = `${b64urlJson({ alg: "RS256", typ: "JWT" })}.${b64urlJson({
+    iss: sa.email, sub: sa.email, aud: "https://oauth2.googleapis.com/token", iat: nowSec, exp: nowSec + 3600,
+    scope: "https://www.googleapis.com/auth/cloud-platform",
+  })}`;
+  const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, enc.encode(unsigned));
+  const r = await fetchFn("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: `grant_type=${encodeURIComponent("urn:ietf:params:oauth:grant-type:jwt-bearer")}&assertion=${unsigned}.${b64url(sig)}`,
+  });
+  if (!r.ok) throw new Error(`換取 Google 權杖失敗 ${r.status} ${await r.text()}`);
+  const j = await r.json();
+  cachedToken = { token: j.access_token, exp: nowSec + (j.expires_in || 3600), email: sa.email };
+  return cachedToken.token;
+}
+
+// ---------------------------------------------------------------- 驗證 Firebase 登入憑證（ID token）
+const JWKS_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
+let jwks = null; // { keys: Map(kid → CryptoKey), exp }
+
+async function signingKey(kid, fetchFn, nowMs) {
+  if (!jwks || jwks.exp < nowMs || !jwks.keys.has(kid)) {
+    const r = await fetchFn(JWKS_URL);
+    if (!r.ok) throw new Error("讀取 Google 公鑰失敗");
+    const maxAge = Number((/max-age=(\d+)/.exec(r.headers.get("cache-control") || "") || [])[1] || 3600);
+    const keys = new Map();
+    for (const k of (await r.json()).keys || []) {
+      keys.set(k.kid, await crypto.subtle.importKey("jwk", k, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]));
+    }
+    jwks = { keys, exp: nowMs + maxAge * 1000 };
+  }
+  return jwks.keys.get(kid);
+}
+
+/** 驗證成功回傳使用者 uid；任何一項不對就回傳 null。 */
+export async function verifyIdToken(idToken, projectId, fetchFn = fetch, nowMs = Date.now()) {
+  try {
+    const [h, p, s] = String(idToken || "").split(".");
+    if (!h || !p || !s) return null;
+    const header = JSON.parse(new TextDecoder().decode(fromB64url(h)));
+    const claims = JSON.parse(new TextDecoder().decode(fromB64url(p)));
+    if (header.alg !== "RS256" || !header.kid) return null;
+    const key = await signingKey(header.kid, fetchFn, nowMs);
+    if (!key) return null;
+    const ok = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, fromB64url(s), enc.encode(`${h}.${p}`));
+    const now = Math.floor(nowMs / 1000);
+    if (!ok || claims.aud !== projectId || claims.iss !== `https://securetoken.google.com/${projectId}`) return null;
+    if (!(claims.exp > now) || !(claims.iat <= now + 300) || typeof claims.sub !== "string" || !claims.sub) return null;
+    return claims.sub;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------- 推播與帳號
+/** FCM HTTP v1 一次只能發一個 token，逐一發；回傳成功幾則。 */
+export async function fcmSend(env, messages, fetchFn = fetch) {
+  const sa = serviceAccount(env);
+  const token = await accessToken(env, fetchFn);
+  let ok = 0;
+  for (const message of messages) {
+    const r = await fetchFn(`https://fcm.googleapis.com/v1/projects/${sa.projectId}/messages:send`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ message }),
+    });
+    if (r.ok) ok++; else console.warn("FCM 失敗", r.status, (await r.text()).slice(0, 300));
+  }
+  return ok;
+}
+
+export async function deleteAuthUser(env, uid, fetchFn = fetch) {
+  const sa = serviceAccount(env);
+  const r = await fetchFn(`https://identitytoolkit.googleapis.com/v1/projects/${sa.projectId}/accounts:delete`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${await accessToken(env, fetchFn)}` },
+    body: JSON.stringify({ localId: uid }),
+  });
+  if (!r.ok) throw new Error(`刪除登入帳號失敗 ${r.status}`);
+}
+
+export const _test = { b64url, fromB64url, reset: () => { cachedToken = null; jwks = null; } };

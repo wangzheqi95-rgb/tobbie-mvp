@@ -29,7 +29,6 @@ const AGORA_APP_CERT = defineSecret("AGORA_APP_CERT");  // App Certificate（只
 function deps() {
   return {
     db: admin.firestore(),
-    bucket: admin.storage().bucket(),
     now: () => Date.now(),
     chat: geminiChat,
     sendPush,
@@ -162,7 +161,7 @@ exports.escalate = onSchedule({ schedule: "every 1 minutes", timeZone: "Asia/Tai
 
 // ---- 每 5 分鐘：機器人離線超過 30 分鐘就通知家人（只通知一次）
 exports.offlineCheck = onSchedule({ schedule: "every 5 minutes", timeZone: "Asia/Taipei", secrets: [LINE_TOKEN] }, async () => {
-  const stale = (await admin.firestore().collection("devices").where("lastSeen", "<", Date.now() - C.OFFLINE_MS).limit(500).get()).docs;
+  const stale = (await admin.firestore().collection("devices").where("offlineNotified", "==", false).where("lastSeen", "<", Date.now() - C.OFFLINE_MS).limit(500).get()).docs;
   const n = await H.notifyOffline(deps(), stale);
   if (n) logger.info("offline notified", n);
 });

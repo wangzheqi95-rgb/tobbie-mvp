@@ -1,0 +1,29 @@
+# Neara 後端（Cloudflare Workers 版）
+# 部署：npx wrangler deploy（第一次要 npx wrangler login）
+# 金鑰（只在你自己電腦上設定，不要貼給任何人）：
+#   npx wrangler secret put FIREBASE_SA < 服務帳戶金鑰.json
+#   npx wrangler secret put GEMINI_KEY
+#   npx wrangler secret put LINE_CHANNEL_TOKEN
+#   npx wrangler secret put LINE_CHANNEL_SECRET
+#   npx wrangler secret put AGORA_APP_ID
+#   npx wrangler secret put AGORA_APP_CERT
+name = "neara-api"
+main = "src/index.js"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+FIREBASE_PROJECT_ID = "neara-care"
+# 守護中心網頁的網域（瀏覽器跨網域呼叫用）
+ALLOWED_ORIGINS = "https://neara-care.web.app,https://neara-care.firebaseapp.com"
+
+# 共用的業務邏輯在 ../functions/lib，它用到的套件從這裡的 node_modules 拿
+[alias]
+"agora-token" = "./node_modules/agora-token"
+
+[triggers]
+# 只用一個每分鐘排程，程式裡再依台灣時間分派工作（見 src/index.js 的 jobsAt）
+crons = ["* * * * *"]
+
+[observability]
+enabled = true

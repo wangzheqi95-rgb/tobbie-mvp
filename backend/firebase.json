@@ -1,7 +1,6 @@
 {
   "functions": [{ "source": "functions", "codebase": "default", "ignore": ["node_modules", "test", ".git"] }],
   "firestore": { "rules": "firestore.rules", "indexes": "firestore.indexes.json", "location": "asia-east1" },
-  "storage": { "rules": "storage.rules" },
   "hosting": {
     "public": "../guardian-web",
     "ignore": ["firebase.json", "**/.*", "**/node_modules/**", "README.md"],

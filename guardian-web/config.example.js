@@ -3,8 +3,9 @@ window.NEARA_FIREBASE = {
   apiKey: "",
   authDomain: "your-project.firebaseapp.com",
   projectId: "your-project",
-  storageBucket: "your-project.appspot.com",
   messagingSenderId: "",
   appId: "",
 };
 window.NEARA_REGION = "asia-east1";
+// 後端網址（Cloudflare Workers 版）。留空字串就改用 Firebase Cloud Functions 版。
+window.NEARA_API = "https://neara-api.wangzheqi95.workers.dev";

@@ -21,7 +21,13 @@
 - 伺服器只存 `deviceKey` 的 SHA-256，資料庫外洩也拿不到原始金鑰。
 - 家屬在 App 輸入機器人螢幕上的配對碼 → `bindDevice`（callable）把裝置綁到自己的帳號。配對碼 10 分鐘有效、用過即失效。
 
-## 機器人端 API（Cloud Functions，HTTPS）
+## 後端網址
+
+- 目前：Cloudflare Workers 版 `https://neara-api.wangzheqi95.workers.dev`（Firebase 免費方案）
+- 備用：Firebase Cloud Functions 版 `https://asia-east1-neara-care.cloudfunctions.net/api`（升級 Blaze 後）
+- 兩版的路徑、內容、權限規則完全一樣（共用同一份業務邏輯）。
+
+## 機器人端 API（HTTPS）
 
 | 方法 | 路徑 | 內容 | 回應 |
 |---|---|---|---|
@@ -36,7 +42,11 @@
 | POST | `/api/device/calls/{id}/decline`、`/end` | — | `{ok}` |
 | POST | `/api/device/health` | `{hr:[{t, bpm}], stepsToday?}`（手錶，Health Connect） | `{ok, kept}` |
 
-## 家屬／守護中心 API（callable，需登入）
+## 家屬／守護中心 API（需登入）
+
+Workers 版：`POST /api/app/{名稱}`，標頭 `Authorization: Bearer <Firebase 登入憑證 ID token>`，內容就是下表的參數 JSON；
+成功回 200＋結果 JSON，失敗回 `{ok:false, error:"中文原因"}`（401 未登入、403 沒權限、404 找不到、429 太頻繁、503 服務未設定）。
+Firebase 版：同名的 callable 函式。
 
 | 名稱 | 誰能用 | 內容 |
 |---|---|---|
@@ -85,7 +95,10 @@
 
 ## 資料保存
 
-- 事件照片與骨架：預設保存 90 天，排程函式每天自動刪除過期資料（天數可在後端設定）。
+- 事件照片與骨架存在 Firestore 的 `devices/{id}/incidents/{事件}/files` 子集合（免費方案沒有 Storage）：
+  - `files/snapshot`：`{jpeg: bytes}`，事件當下一張照片（機器人已縮到 640px），事件欄位 `hasSnapshot: true`
+  - `files/detail_0`、`detail_1`…：`{part: 字串}`，完整事件 JSON 切段（每段 30 萬字，單筆資料上限 1MB），事件欄位 `detailParts` 記段數
+- 預設保存 90 天，每天凌晨 3 點自動刪除過期事件（連同照片、骨架、通知紀錄）。
 - 操作紀錄（誰看了、誰結案）：保存於 `auditLogs`。
 
 ## 事件 JSON（neara.incident.v1）

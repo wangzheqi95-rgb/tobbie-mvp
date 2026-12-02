@@ -1,5 +1,5 @@
 "use strict";
-/** 記憶體版 Firestore／Storage（只實作 handlers 用到的部分），讓後端邏輯能在沒有網路的地方測試。 */
+/** 記憶體版 Firestore（只實作 handlers 用到的部分），讓後端邏輯能在沒有網路的地方測試。 */
 let autoId = 0;
 class Doc {
   constructor(store, path) { this.store = store; this.path = path; this.id = path.split("/").pop(); }
@@ -37,7 +37,6 @@ function fakeDeps(start = 1_700_000_000_000) {
     advance(ms) { t += ms; },
     deps: {
       db: { collection: (n) => new Col(store, n) },
-      bucket: { file: (p) => ({ save: async (b) => files.set(p, b), delete: async () => files.delete(p) }) },
       now: () => t,
       chat: async (name, history) => `${name}好～（收到 ${history.length} 則）`,
       sendPush: async (tokens, msg) => { sent.push.push({ tokens, msg }); return tokens.length; },

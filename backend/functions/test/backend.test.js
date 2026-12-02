@@ -68,8 +68,11 @@ test("完整流程：註冊 → 配對 → 心跳 → 上傳事件 → 警報通
   assert.equal(r1.id, inc.id);
   const path = `devices/${devId}/incidents/${inc.id}`;
   const s1 = f.store.docs.get(path);
-  assert.equal(s1.pre, undefined, "骨架不放 Firestore（放 Storage）");
-  assert.ok(f.files.has(`incidents/${devId}/${inc.id}.json`) && f.files.has(`incidents/${devId}/${inc.id}.jpg`));
+  assert.equal(s1.pre, undefined, "骨架不放在事件本身（放 files 子集合）");
+  assert.equal(s1.hasSnapshot, true);
+  assert.equal(s1.detailParts, 1);
+  assert.ok(f.store.docs.has(`${path}/files/snapshot`) && f.store.docs.has(`${path}/files/detail_0`));
+  assert.equal(JSON.parse(f.store.docs.get(`${path}/files/detail_0`).part).id, inc.id, "細節可以拼回原本的 JSON");
   const n1 = await H.onIncidentWritten(d, devId, null, s1);
   assert.equal(n1.msg.level, "info");
 
@@ -94,7 +97,16 @@ test("完整流程：註冊 → 配對 → 心跳 → 上傳事件 → 警報通
   const hb2 = await H.route(d, req("POST", "/api/device/heartbeat", { state: "ALERT" }, auth));
   assert.deepEqual(hb2.resolvedIncidents, [inc.id]);
   // 機器人之後再更新，不會蓋掉結案資訊
+  // 骨架很長時切成多段，之後變短會把多的舊段刪掉
+  const big = Array.from({ length: 9000 }, (_, i) => ({ t: i, deg: 80, p: [[0.123456, 0.654321, 0.9]] }));
+  await H.route(d, patch({ ...inc, outcome: "ALERTED", post: big }));
+  const parts = f.store.docs.get(path).detailParts;
+  assert.ok(parts > 1, "大骨架分段存");
+  const joined = Array.from({ length: parts }, (_, i) => f.store.docs.get(`${path}/files/detail_${i}`).part).join("");
+  assert.equal(JSON.parse(joined).post.length, 9000);
   await H.route(d, patch({ ...inc, outcome: "ALERTED", post: [{ t: 2, deg: 80, p: null }] }));
+  assert.equal(f.store.docs.get(path).detailParts, 1);
+  assert.equal(f.store.docs.get(`${path}/files/detail_1`), undefined, "多出來的舊段刪掉");
   assert.match(f.store.docs.get(path).resolvedBy, /守護中心/);
   assert.ok([...f.store.docs.keys()].some((k) => k.startsWith("auditLogs/")), "有操作紀錄");
 
@@ -107,7 +119,7 @@ test("完整流程：註冊 → 配對 → 心跳 → 上傳事件 → 警報通
   const n = await H.purgeExpired(d, async (cutoff) => (await d.db.collection("devices").doc(devId).collection("incidents").where("start", "<", cutoff).get()).docs);
   assert.equal(n, 1);
   assert.equal(f.store.docs.get(path), undefined);
-  assert.equal(f.files.size, 0, "照片與骨架檔一起刪除");
+  assert.ok(![...f.store.docs.keys()].some((k) => k.startsWith(path + "/")), "照片、骨架、通知紀錄一起刪除");
 });
 
 test("LINE 綁定流程", async () => {

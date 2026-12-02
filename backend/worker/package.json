@@ -1,0 +1,17 @@
+{
+  "name": "neara-worker",
+  "private": true,
+  "description": "Neara 後端（Cloudflare Workers 版，Firebase 免費方案用）",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "agora-token": "2.0.7"
+  },
+  "devDependencies": {
+    "wrangler": "4.145.0"
+  }
+}

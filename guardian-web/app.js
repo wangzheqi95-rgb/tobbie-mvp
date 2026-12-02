@@ -9,15 +9,28 @@ const CONN = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[2
 // ------------------------------------------------------------------ 資料來源
 async function firebaseSource() {
   const V = "10.14.1";
-  const [{ initializeApp }, A, F, S, Fn] = await Promise.all([
+  const [{ initializeApp }, A, F, Fn] = await Promise.all([
     import(`https://www.gstatic.com/firebasejs/${V}/firebase-app.js`),
     import(`https://www.gstatic.com/firebasejs/${V}/firebase-auth.js`),
     import(`https://www.gstatic.com/firebasejs/${V}/firebase-firestore.js`),
-    import(`https://www.gstatic.com/firebasejs/${V}/firebase-storage.js`),
     import(`https://www.gstatic.com/firebasejs/${V}/firebase-functions.js`),
   ]);
   const app = initializeApp(window.NEARA_FIREBASE);
-  const auth = A.getAuth(app), db = F.getFirestore(app), st = S.getStorage(app), fns = Fn.getFunctions(app, window.NEARA_REGION || "asia-east1");
+  const auth = A.getAuth(app), db = F.getFirestore(app), fns = Fn.getFunctions(app, window.NEARA_REGION || "asia-east1");
+  // 後端：有設 NEARA_API（Cloudflare Workers 版）就呼叫它，沒設就用 Firebase Cloud Functions 版
+  const callApi = async (name, data) => {
+    if (!window.NEARA_API) return (await Fn.httpsCallable(fns, name)(data)).data;
+    const r = await fetch(`${window.NEARA_API}/api/app/${name}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${await auth.currentUser.getIdToken()}` },
+      body: JSON.stringify(data),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `伺服器錯誤（${r.status}）`);
+    return j;
+  };
+  // 照片與骨架細節存在事件底下的 files 子集合
+  const files = (x) => F.collection(db, "devices", x._deviceId, "incidents", x.id, "files");
   return {
     onUser: (cb) => A.onAuthStateChanged(auth, async (u) => {
       if (!u) return cb(null);
@@ -30,10 +43,19 @@ async function firebaseSource() {
       (snap) => cb(snap.docs.map((d) => ({ ...d.data(), _deviceId: d.ref.parent.parent.id }))), (e) => alert("讀取事件失敗：" + e.message)),
     getDevice: async (id) => { const s = await F.getDoc(F.doc(db, "devices", id)); return s.exists() ? s.data() : null; },
     getNotifications: async (devId, incId) => (await F.getDocs(F.query(F.collection(db, "devices", devId, "incidents", incId, "notifications"), F.orderBy("at")))).docs.map((d) => d.data()),
-    url: (path) => (path ? S.getDownloadURL(S.ref(st, path)) : null),
-    detail: async (path) => (path ? (await fetch(await S.getDownloadURL(S.ref(st, path)))).json() : null),
-    resolve: (deviceId, incidentId, note) => Fn.httpsCallable(fns, "resolveIncident")({ deviceId, incidentId, note }),
-    ack: (deviceId, incidentId) => Fn.httpsCallable(fns, "ackIncident")({ deviceId, incidentId }),
+    snapshot: async (x) => {
+      if (!x.hasSnapshot) return null;
+      const s = await F.getDoc(F.doc(files(x), "snapshot"));
+      return s.exists() ? URL.createObjectURL(new Blob([s.data().jpeg.toUint8Array()], { type: "image/jpeg" })) : null;
+    },
+    detail: async (x) => {
+      const n = x.detailParts || 0;
+      if (!n) return null;
+      const parts = await Promise.all(Array.from({ length: n }, (_, i) => F.getDoc(F.doc(files(x), `detail_${i}`))));
+      return JSON.parse(parts.map((p) => (p.exists() ? p.data().part : "")).join(""));
+    },
+    resolve: (deviceId, incidentId, note) => callApi("resolveIncident", { deviceId, incidentId, note }),
+    ack: (deviceId, incidentId) => callApi("ackIncident", { deviceId, incidentId }),
   };
 }
 
@@ -62,7 +84,7 @@ function demoSource() {
     watchIncidents: (cb) => { watcher = cb; cb(incidents); },
     getDevice: async (id) => devices[id],
     getNotifications: async (d, i) => (i === "NEARA-dev-a-1" ? [{ at: now - 119000, level: "info", title: "機器人正在確認狀況" }, { at: now - 97000, level: "critical", title: "緊急：王阿嬤可能跌倒且沒有回應", pushTokens: 2, lineUsers: 1 }] : []),
-    url: async () => null,
+    snapshot: async () => null,
     detail: async () => ({ frameW: 640, frameH: 480, pre: frames.slice(0, 45), post: frames.slice(45) }),
     resolve: async (deviceId, incidentId, note) => {
       incidents = incidents.map((x) => (x.id === incidentId ? { ...x, resolved: Date.now(), resolvedBy: "守護中心 展示值班員", resolveNote: note } : x));
@@ -131,7 +153,7 @@ async function select(x) {
   d.innerHTML = '<div class="empty">載入中…</div>';
   const [dev, notes, snapUrl, det] = await Promise.all([
     src.getDevice(x._deviceId), src.getNotifications(x._deviceId, x.id).catch(() => []),
-    src.url(x.snapshotPath).catch(() => null), src.detail(x.detailPath).catch(() => null),
+    src.snapshot(x).catch(() => null), src.detail(x).catch(() => null),
   ]);
   if (selected !== x) return;
   devCache[x._deviceId] = dev;

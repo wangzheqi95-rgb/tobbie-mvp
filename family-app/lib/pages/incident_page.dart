@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -75,19 +74,27 @@ class IncidentPage extends StatelessWidget {
               _row('事件前心率', x['vitals']['hrBefore'] == null ? '—' : '${x['vitals']['hrBefore']} bpm'),
               _row('事件後心率', x['vitals']['hrAfter'] == null ? '（尚未收到）' : '${x['vitals']['hrAfter']} bpm（事件後 5 分鐘內最高）'),
             ],
-            if (x['snapshotPath'] != null) ...[
+            if (x['hasSnapshot'] == true) ...[
               _section(context, '事件當下照片'),
-              FutureBuilder<String>(
-                future: FirebaseStorage.instance.ref(x['snapshotPath']).getDownloadURL(),
-                builder: (c, u) => u.hasData ? ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.network(u.data!)) : const SizedBox(height: 120, child: Center(child: CircularProgressIndicator())),
+              FutureBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                future: dref.collection('incidents').doc(incidentId).collection('files').doc('snapshot').get(),
+                builder: (c, u) {
+                  if (!u.hasData) return const SizedBox(height: 120, child: Center(child: CircularProgressIndicator()));
+                  final b = u.data!.data()?['jpeg'];
+                  return b is Blob ? ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.memory(b.bytes)) : const Text('（照片讀取失敗）');
+                },
               ),
             ],
             _section(context, '機器人與長輩的問答'),
             for (final l in (x['dialog'] as List? ?? []))
               _row(TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch((l['t'] as num).toInt())).format(context) + '｜${l['who']}', '${l['text']}'),
-            if (x['detailPath'] != null) ...[
+            if (((x['detailParts'] as num?) ?? 0) > 0) ...[
               _section(context, '動作重播（骨架，事件前 60 秒～後 120 秒）'),
-              SkeletonReplay(detailPath: x['detailPath'], start: (x['start'] as num).toInt()),
+              SkeletonReplay(
+                files: dref.collection('incidents').doc(incidentId).collection('files'),
+                parts: (x['detailParts'] as num).toInt(),
+                start: (x['start'] as num).toInt(),
+              ),
             ],
             _section(context, '長輩資料（給救護人員與醫師）'),
             FutureBuilder<DocumentSnapshot<Map<String, dynamic>>>(
@@ -157,8 +164,9 @@ class IncidentPage extends StatelessWidget {
 
 /// 骨架重播：只有關節座標，沒有影像（保護隱私）。藍色＝事件前、紅色＝事件後。
 class SkeletonReplay extends StatefulWidget {
-  const SkeletonReplay({super.key, required this.detailPath, required this.start});
-  final String detailPath;
+  const SkeletonReplay({super.key, required this.files, required this.parts, required this.start});
+  final CollectionReference<Map<String, dynamic>> files; // 事件的 files 子集合
+  final int parts; // 細節分成幾段存
   final int start;
   @override
   State<SkeletonReplay> createState() => _SkeletonReplayState();
@@ -179,8 +187,9 @@ class _SkeletonReplayState extends State<SkeletonReplay> {
 
   Future<void> _load() async {
     try {
-      final bytes = await FirebaseStorage.instance.ref(widget.detailPath).getData(20 * 1024 * 1024);
-      final j = jsonDecode(utf8.decode(bytes!)) as Map<String, dynamic>;
+      // 完整事件 JSON 分段存在 files/detail_0、detail_1…，照順序拼回來
+      final docs = await Future.wait([for (var i = 0; i < widget.parts; i++) widget.files.doc('detail_$i').get()]);
+      final j = jsonDecode(docs.map((d) => d.data()?['part'] as String? ?? '').join()) as Map<String, dynamic>;
       _frames = [...(j['pre'] as List? ?? []), ...(j['post'] as List? ?? [])].cast<Map<String, dynamic>>();
       _w = ((j['frameW'] as num?) ?? 640).toDouble().clamp(1, 4000);
       _h = ((j['frameH'] as num?) ?? 480).toDouble().clamp(1, 4000);

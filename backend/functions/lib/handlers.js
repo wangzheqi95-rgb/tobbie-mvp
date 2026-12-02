@@ -3,12 +3,29 @@
  * 業務邏輯。所有外部服務（Firestore、Storage、推播、LINE、AI）都由 deps 注入，
  * 正式環境由 index.js 接上 Firebase，測試時接上記憶體假物件。
  *
- * deps = { db, bucket, now(), chat(name, history), sendPush(tokens, msg), sendLine(lineUserId, text) }
+ * deps = { db, now(), chat(name, history), sendPush(tokens, msg), sendLine(lineUserId, text), ... }
+ *
+ * 照片與骨架細節存在 Firestore 的子集合 incidents/{id}/files（免費方案不能用 Storage）：
+ *   files/snapshot  { jpeg: bytes }               跌倒當下一張照片（機器人已縮到 640px）
+ *   files/detail_0… { part: 字串 }                 完整事件 JSON，切成多段（單筆資料上限 1MB）
+ * 事件本身記 hasSnapshot、detailParts，讀的人照段數拼回來。
  */
 const C = require("./core");
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
+}
+
+const DETAIL_CHUNK = 300_000; // 每段 30 萬字（全中文也不超過 1MB）
+const MAX_SNAPSHOT = 900 * 1024;
+
+/** 把完整事件 JSON 切段存起來；段數變少時把多出來的舊段刪掉。回傳段數。 */
+async function saveDetail(iref, full, oldParts = 0) {
+  const text = JSON.stringify(full);
+  const n = Math.max(1, Math.ceil(text.length / DETAIL_CHUNK));
+  for (let i = 0; i < n; i++) await iref.collection("files").doc(`detail_${i}`).set({ part: text.slice(i * DETAIL_CHUNK, (i + 1) * DETAIL_CHUNK) });
+  for (let i = n; i < oldParts; i++) await iref.collection("files").doc(`detail_${i}`).delete();
+  return n;
 }
 
 // ------------------------------------------------------------------ 機器人端 HTTPS API
@@ -112,18 +129,18 @@ async function vitalsFor(deps, dev, start) {
 async function postIncident(deps, dev, body) {
   const v = C.validateIncident(body, dev.id);
   if (v.errs.length) throw new HttpError(400, v.errs.join("；"));
-  const base = `incidents/${dev.id}/${v.summary.id}`;
-  let snapshotPath = null;
+  const ref = dev.ref.collection("incidents").doc(v.summary.id);
+  let hasSnapshot = false;
   if (body.snapshotJpegBase64) {
     const buf = Buffer.from(String(body.snapshotJpegBase64), "base64");
-    if (buf.length > 2 * 1024 * 1024) throw new HttpError(413, "照片太大");
-    snapshotPath = `${base}.jpg`;
-    await deps.bucket.file(snapshotPath).save(buf, { contentType: "image/jpeg" });
+    if (buf.length > MAX_SNAPSHOT) throw new HttpError(413, "照片太大");
+    await ref.collection("files").doc("snapshot").set({ jpeg: buf });
+    hasSnapshot = true;
   }
-  await deps.bucket.file(`${base}.json`).save(JSON.stringify(v.full), { contentType: "application/json" });
-  const ref = dev.ref.collection("incidents").doc(v.summary.id);
+  const detailParts = await saveDetail(ref, v.full);
   const vitals = await vitalsFor(deps, dev, v.summary.start);
-  await ref.set({ ...v.summary, vitals, snapshotPath, detailPath: `${base}.json`, elderName: dev.data.elderName || "", createdAt: deps.now(), updatedAt: deps.now() }, { merge: true });
+  // 最後才寫事件本身：家屬收到通知、打開事件時，照片和細節已經在了
+  await ref.set({ ...v.summary, vitals, hasSnapshot, detailParts, elderName: dev.data.elderName || "", createdAt: deps.now(), updatedAt: deps.now() }, { merge: true });
   return { ok: true, id: v.summary.id };
 }
 
@@ -137,9 +154,9 @@ async function patchIncident(deps, dev, id, body) {
   // 守護中心已結案的話，不讓機器人覆蓋結案資訊
   const summary = { ...v.summary };
   if (prev.resolved) { summary.resolved = prev.resolved; summary.resolvedBy = prev.resolvedBy; }
-  await deps.bucket.file(prev.detailPath).save(JSON.stringify(v.full), { contentType: "application/json" });
+  const detailParts = await saveDetail(ref, v.full, prev.detailParts || 0);
   const vitals = await vitalsFor(deps, dev, summary.start); // 事件後的心率這時才收得到
-  await ref.set({ ...summary, ...(vitals ? { vitals } : {}), updatedAt: deps.now() }, { merge: true });
+  await ref.set({ ...summary, ...(vitals ? { vitals } : {}), detailParts, updatedAt: deps.now() }, { merge: true });
   return { ok: true };
 }
 
@@ -623,8 +640,8 @@ async function purgeExpired(deps, incidentsQueryOlderThan) {
   const docs = await incidentsQueryOlderThan(cutoff);
   let n = 0;
   for (const d of docs) {
-    const x = d.data();
-    for (const p of [x.snapshotPath, x.detailPath]) if (p) await deps.bucket.file(p).delete({ ignoreNotFound: true });
+    // 子集合不會跟著父文件刪掉，要自己清：照片、骨架細節、通知紀錄
+    for (const sub of ["files", "notifications"]) for (const f of (await d.ref.collection(sub).get()).docs) await f.ref.delete();
     await d.ref.delete();
     n++;
   }

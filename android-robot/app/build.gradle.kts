@@ -20,7 +20,7 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         // 雲端後端網址（Cloud Functions）。空字串＝只在本機運作，不上傳。
-        buildConfigField("String", "DEFAULT_BACKEND_URL", "\"https://asia-east1-neara-care.cloudfunctions.net/api\"") // 部署後就能用；要換後端到設定改
+        buildConfigField("String", "DEFAULT_BACKEND_URL", "\"https://neara-api.wangzheqi95.workers.dev\"") // Cloudflare Workers 版後端；改回 Firebase 版填 https://asia-east1-neara-care.cloudfunctions.net/api
     }
 
     buildTypes {

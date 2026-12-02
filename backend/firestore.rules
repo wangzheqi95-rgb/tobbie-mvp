@@ -28,6 +28,11 @@ service cloud.firestore {
       match /incidents/{iid} {
         allow read: if isStaff() || isMember(did);
         allow write: if false;
+        // 跌倒照片與骨架細節（免費方案沒有 Storage，所以存在這裡）
+        match /files/{fid} {
+          allow read: if isStaff() || isMember(did);
+          allow write: if false;
+        }
         match /notifications/{nid} {
           allow read: if isStaff() || isMember(did);
           allow write: if false;

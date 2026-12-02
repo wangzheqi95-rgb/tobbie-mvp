@@ -1,0 +1,227 @@
+/**
+ * Neara 後端 — Cloudflare Workers 版（Firebase 免費方案用）。
+ * 業務邏輯跟 Firebase 版共用 ../functions/lib（handlers.js、core.js），這裡只負責「接線」：
+ *
+ *   POST/GET/PATCH /api/device/...   機器人 API（裝置金鑰驗證）
+ *   POST /api/app/{動作}             家屬 App／守護中心網頁（Firebase 登入憑證驗證），取代 Firebase callable
+ *   POST /line/webhook               LINE 官方帳號 webhook
+ *   排程（Cron Trigger，每分鐘一次）  升級通知、每 5 分鐘離線檢查、每晚 9 點摘要、凌晨 3 點清除
+ *
+ * 金鑰全部用 wrangler secret put 設定（見 README），不寫在程式裡。
+ */
+import H from "../../functions/lib/handlers.js";
+import C from "../../functions/lib/core.js";
+import { createDb } from "./firestore.js";
+import { accessToken, verifyIdToken, fcmSend, deleteAuthUser, serviceAccount } from "./google.js";
+
+const INCIDENT_DOC = /^devices\/([^/]+)\/incidents\/([^/]+)$/;
+
+/** 家屬 App 能呼叫的動作（名稱跟 Firebase 版 callable 一樣）。 */
+const APP_ACTIONS = {
+  bindDevice: H.bindDevice,
+  resolveIncident: H.resolveIncident,
+  updateDeviceConfig: H.updateDeviceConfig,
+  createLineLinkCode: (d, uid) => H.createLineLinkCode(d, uid),
+  createInviteCode: H.createInviteCode,
+  updateGuardians: H.updateGuardians,
+  updateMyProfile: H.updateMyProfile,
+  ackIncident: H.ackIncident,
+  sendTestAlert: H.sendTestAlert,
+  startVideoCall: H.startVideoCall,
+  endVideoCall: H.endVideoCall,
+  deleteMyAccount: (d, uid) => H.deleteMyAccount(d, uid),
+};
+
+export function makeDeps(env, fetchFn = fetch) {
+  const sa = serviceAccount(env);
+  const deps = {
+    now: () => Date.now(),
+    chat: (name, history) => geminiChat(env, name, history, fetchFn),
+    sendPush: (tokens, msg) => sendPush(env, tokens, msg, fetchFn),
+    sendLine: (to, text) => sendLine(env, to, text, fetchFn),
+    sendRobotPush: (token, data) => sendRobotPush(env, token, data, fetchFn),
+    deleteAuthUser: (uid) => deleteAuthUser(env, uid, fetchFn),
+    get agora() { return env.AGORA_APP_ID && env.AGORA_APP_CERT ? { appId: env.AGORA_APP_ID, cert: env.AGORA_APP_CERT } : null; },
+  };
+  // 事件文件一有變動就跑通知（等同 Firebase 版的 onIncidentWritten 觸發器）
+  const onWrite = {
+    matches: (path) => INCIDENT_DOC.test(path),
+    run: async (path, before, after) => {
+      const r = await H.onIncidentWritten(deps, INCIDENT_DOC.exec(path)[1], before, after);
+      if (r) console.log("notified", path, r.msg.level, JSON.stringify(r.results));
+    },
+  };
+  deps.db = createDb({ projectId: sa.projectId, getToken: () => accessToken(env, fetchFn), fetchFn, onWrite });
+  return deps;
+}
+
+async function geminiChat(env, name, history, fetchFn) {
+  if (!env.GEMINI_KEY) return "";
+  for (const model of ["gemini-flash-lite-latest", "gemini-flash-latest"]) {
+    const r = await fetchFn(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_KEY },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: C.systemPrompt(name) }] },
+        contents: history.map((h) => ({ role: h.role, parts: [{ text: h.text }] })),
+        generationConfig: { temperature: 0.8, maxOutputTokens: 1024 },
+      }),
+    });
+    if (r.status === 404 || r.status === 400) continue;
+    if (!r.ok) { console.warn("gemini error", r.status); return ""; }
+    const j = await r.json();
+    return ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [])
+      .map((p) => p.text || "").join("").replace(/[*#>`]/g, "").trim();
+  }
+  return "";
+}
+
+/** 家屬推播：critical 用高優先度與「緊急」通知頻道（跟 Firebase 版一樣）。 */
+function sendPush(env, tokens, msg, fetchFn) {
+  const critical = msg.level === "critical";
+  const data = Object.fromEntries(Object.entries(msg.data || {}).map(([k, v]) => [k, String(v)]));
+  return fcmSend(env, tokens.map((token) => ({
+    token,
+    notification: { title: msg.title, body: msg.body },
+    data,
+    android: { priority: "HIGH", notification: { channel_id: critical ? "neara_critical" : "neara_info", sound: "default" } },
+    apns: { headers: { "apns-priority": "10" }, payload: { aps: { sound: critical ? { critical: 1, name: "default", volume: 1 } : "default" } } },
+  })), fetchFn);
+}
+
+/** 叫醒機器人（視訊來電）：只帶資料、高優先，由機器人 App 自己響鈴。 */
+async function sendRobotPush(env, token, data, fetchFn) {
+  try { return (await fcmSend(env, [{ token, data, android: { priority: "HIGH", ttl: "45s" } }], fetchFn)) > 0; } catch (e) { console.warn("robot push failed", e.message); return false; }
+}
+
+async function sendLine(env, to, text, fetchFn) {
+  if (!env.LINE_CHANNEL_TOKEN) return;
+  const r = await fetchFn("https://api.line.me/v2/bot/message/push", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.LINE_CHANNEL_TOKEN}` },
+    body: JSON.stringify({ to, messages: [{ type: "text", text: text.slice(0, 4900) }] }),
+  });
+  if (!r.ok) console.warn("LINE push failed", r.status, await r.text());
+}
+
+// ---------------------------------------------------------------- HTTP
+const json = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...extra } });
+
+/** 守護中心網頁在瀏覽器裡呼叫，要允許跨網域（CORS）；只開放自家網域。 */
+function corsHeaders(req, env) {
+  const origin = req.headers.get("origin") || "";
+  const allowed = String(env.ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (!allowed.includes(origin)) return {};
+  return { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Headers": "authorization, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS", Vary: "Origin" };
+}
+
+function errorResponse(e, cors = {}) {
+  const status = e instanceof H.HttpError ? e.status : 500;
+  if (status === 500) console.error(e && e.stack || e);
+  return json({ ok: false, error: status === 500 ? "伺服器錯誤" : e.message }, status, cors);
+}
+
+async function handleApp(req, env, name, fetchFn) {
+  const cors = corsHeaders(req, env);
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+  if (req.method !== "POST" || !Object.hasOwn(APP_ACTIONS, name)) return json({ ok: false, error: "沒有這個動作" }, 404, cors);
+  try {
+    const auth = req.headers.get("authorization") || "";
+    const uid = auth.startsWith("Bearer ") ? await verifyIdToken(auth.slice(7), serviceAccount(env).projectId, fetchFn) : null;
+    if (!uid) throw new H.HttpError(401, "請先登入");
+    const data = await req.json().catch(() => ({}));
+    const result = await APP_ACTIONS[name](makeDeps(env, fetchFn), uid, data && typeof data === "object" ? data : {});
+    return json(result === undefined ? null : result, 200, cors);
+  } catch (e) {
+    return errorResponse(e, cors);
+  }
+}
+
+async function handleDevice(req, env, url, fetchFn) {
+  try {
+    const text = await req.text();
+    let body = {};
+    if (text) { try { body = JSON.parse(text); } catch { throw new H.HttpError(400, "內容不是 JSON"); } }
+    const headers = Object.fromEntries([...req.headers].map(([k, v]) => [k.toLowerCase(), v]));
+    return json(await H.route(makeDeps(env, fetchFn), { method: req.method, path: url.pathname, headers, body }));
+  } catch (e) {
+    return errorResponse(e);
+  }
+}
+
+async function handleLine(req, env, fetchFn) {
+  const raw = await req.text();
+  if (!env.LINE_CHANNEL_SECRET || !C.verifyLineSignature(raw, req.headers.get("x-line-signature"), env.LINE_CHANNEL_SECRET)) return new Response(null, { status: 401 });
+  let events = [];
+  try { events = JSON.parse(raw).events; } catch { /* 空的驗證請求 */ }
+  const replies = await H.lineWebhook(makeDeps(env, fetchFn), events);
+  for (const r of replies) {
+    await fetchFn("https://api.line.me/v2/bot/message/reply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.LINE_CHANNEL_TOKEN}` },
+      body: JSON.stringify({ replyToken: r.replyToken, messages: [{ type: "text", text: r.text }] }),
+    });
+  }
+  return new Response(null, { status: 200 });
+}
+
+export async function handle(req, env, fetchFn = fetch) {
+  const url = new URL(req.url);
+  const p = url.pathname.replace(/\/+$/, "");
+  if (p.startsWith("/api/device/")) return handleDevice(req, env, url, fetchFn);
+  const m = /^\/api\/app\/([A-Za-z]+)$/.exec(p);
+  if (m) return handleApp(req, env, m[1], fetchFn);
+  if (p === "/line/webhook" && req.method === "POST") return handleLine(req, env, fetchFn);
+  if (p === "" || p === "/health") return json({ ok: true, service: "neara" });
+  return json({ ok: false, error: "沒有這個路徑" }, 404);
+}
+
+// ---------------------------------------------------------------- 排程
+// 只用一個「每分鐘」排程（免費方案整個帳號的排程數有上限，帳號裡還有別的 Worker），進來後再依時間分派：
+//   每分鐘：沒人接手的警報通知下一位　每 5 分鐘：離線檢查
+//   台灣時間 21:00–21:29：每晚摘要　　03:00–03:29：清除 90 天前的事件
+// Workers 免費方案每次執行最多 50 個對外請求（讀寫資料庫、推播都算），所以大量工作拆成每分鐘一小批。
+export const CRON = "* * * * *";
+const DAILY_PER_RUN = 3;
+const PURGE_PER_RUN = 4;
+
+/** 這一分鐘要做哪些事（依台灣時間）。 */
+export function jobsAt(now) {
+  const t = new Date(now + 8 * 3600 * 1000); // 台灣 UTC+8，沒有日光節約
+  const h = t.getUTCHours(), m = t.getUTCMinutes();
+  return { escalate: true, offline: m % 5 === 0, daily: h === 21 && m < 30, purge: h === 3 && m < 30 };
+}
+
+export async function scheduled(env, fetchFn = fetch, now = Date.now(), jobs = jobsAt(now)) {
+  const deps = makeDeps(env, fetchFn);
+  deps.now = () => now;
+  const out = {};
+  // 各項工作分開 try，一項失敗不影響其他項
+  const run = async (name, fn) => { try { out[name] = await fn(); } catch (e) { out[name] = "失敗"; console.error("cron", name, e && e.stack || e); } };
+  if (jobs.escalate) await run("escalated", async () => {
+    const due = (await deps.db.collectionGroup("incidents").where("escNextAt", "<=", now).limit(5).get()).docs;
+    return H.escalateDue(deps, due);
+  });
+  if (jobs.offline) await run("offline", async () => {
+    const stale = (await deps.db.collection("devices").where("offlineNotified", "==", false).where("lastSeen", "<", now - C.OFFLINE_MS).limit(5).get()).docs;
+    return H.notifyOffline(deps, stale);
+  });
+  if (jobs.daily) await run("daily", async () => {
+    const day = C.taipeiDayStart(now);
+    const todo = (await deps.db.collection("devices").limit(500).get()).docs
+      .filter((d) => (d.data().members || []).length && d.data().dailySummaryDay !== day).slice(0, DAILY_PER_RUN);
+    const n = await H.dailySummary(deps, todo);
+    for (const d of todo) await d.ref.update({ dailySummaryDay: day }); // 每台一天只發一次
+    return n;
+  });
+  if (jobs.purge) await run("purged", () =>
+    H.purgeExpired(deps, async (cutoff) => (await deps.db.collectionGroup("incidents").where("start", "<", cutoff).limit(PURGE_PER_RUN).get()).docs));
+  return out;
+}
+
+export default {
+  fetch: (req, env) => handle(req, env),
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(scheduled(env, fetch, event.scheduledTime || Date.now()).then((r) => console.log("cron", event.cron, JSON.stringify(r)), (e) => console.error("cron", event.cron, e && e.stack || e)));
+  },
+};
