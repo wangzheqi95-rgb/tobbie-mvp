@@ -113,7 +113,11 @@ ok "手機：${MODEL}（Android ${ANDROID_VER}）"
 [ "${ANDROID_VER%%.*}" -ge 8 ] 2>/dev/null || die "這支手機的 Android 版本太舊（需要 8.0 以上）"
 
 bold "建置並安裝（第一次會下載很多套件和姿勢辨識模型，約 5–15 分鐘）…"
-(cd "$ROBOT_DIR" && ANDROID_SERIAL="$SERIAL" ./gradlew :app:installDebug) || die "建置或安裝失敗"
+# 完整紀錄存到「機器人」資料夾（Claude 讀得到，出錯時不用截圖）
+LOG_DIR="$HOME/Documents/機器人"; [ -d "$LOG_DIR" ] || LOG_DIR="$REPO_DIR"
+LOG="$LOG_DIR/robot-build.log"
+(cd "$ROBOT_DIR" && ANDROID_SERIAL="$SERIAL" ./gradlew :app:installDebug) 2>&1 | tee "$LOG"
+[ "${PIPESTATUS[0]}" -eq 0 ] || die "建置或安裝失敗（完整紀錄在 ${LOG}，跟 Claude 說一聲它會直接讀）"
 "$ADB" -s "$SERIAL" shell am start -n "$APP_ID/.MainActivity" >/dev/null 2>&1 || warn "自動打開失敗，請在手機上點「Neara 照護機器人」"
 ok "已安裝並打開 Neara 機器人 App"
 
