@@ -28,15 +28,17 @@ class Voice(private val ctx: Context, private val prefs: Prefs) {
     private var ready = false
     /** 開始／停止說話（表情臉的嘴巴跟著動）。在 TTS 執行緒呼叫。 */
     var onSpeaking: ((Boolean) -> Unit)? = null
-    private val tts: TextToSpeech = TextToSpeech(ctx) { status ->
-        ready = status == TextToSpeech.SUCCESS
-        if (ready) {
-            val r = tts.setLanguage(Locale.TAIWAN)
-            if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) tts.setLanguage(Locale.CHINESE)
-        }
-    }
+    // lateinit：建立 TextToSpeech 時傳入的回呼（初始化完成）裡要用到 tts 自己，所以不能在宣告時直接賦值
+    private lateinit var tts: TextToSpeech
 
     init {
+        tts = TextToSpeech(ctx) { status ->
+            ready = status == TextToSpeech.SUCCESS
+            if (ready) {
+                val r = tts.setLanguage(Locale.TAIWAN)
+                if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) tts.setLanguage(Locale.CHINESE)
+            }
+        }
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) { onSpeaking?.invoke(true) }
             override fun onDone(id: String?) { onSpeaking?.invoke(false); id?.let { pending.remove(it)?.complete(Unit) } }
