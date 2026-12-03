@@ -107,7 +107,7 @@ if [ "$NEED_SA" = 1 ]; then
   if yes_no "服務帳戶金鑰已存進 Cloudflare。要把下載的金鑰檔移到垃圾桶嗎？（建議 y）"; then
     mv "$SA_FILE" "$HOME/.Trash/" && ok "已移到垃圾桶（要徹底刪除請清空垃圾桶）"
   else
-    warn "金鑰檔留在：$SA_FILE（請別上傳或傳給別人）"
+    warn "金鑰檔留在：${SA_FILE}（請別上傳或傳給別人）"
   fi
 else
   ok "FIREBASE_SA 沿用已設定的"
@@ -148,7 +148,7 @@ let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
   try { for (const [k, v] of Object.entries(JSON.parse(s).secrets || {})) console.log(`  ${v ? "✔" : "✘ 尚未設定"}  ${k}`); } catch {}
 });'
 WEB=$(curl -s -o /dev/null -w "%{http_code}" -m 15 "$WEB_URL/" || true)
-[ "$WEB" = "200" ] && ok "守護中心網頁：$WEB_URL" || warn "守護中心網頁回應 $WEB：$WEB_URL"
+[ "$WEB" = "200" ] && ok "守護中心網頁：$WEB_URL" || warn "守護中心網頁回應 ${WEB}：$WEB_URL"
 
 step "完成！還有一件事要你手動做"
 echo "LINE Developers → Neara 的 Messaging API channel →「Messaging API」分頁："

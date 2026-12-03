@@ -28,7 +28,7 @@ ask()  { local a; read -r -p "$1 " a; printf "%s" "$a"; }
 step "1/4 檢查工具、更新程式碼"
 command -v flutter >/dev/null || die "找不到 Flutter。安裝方式：brew install --cask flutter（或 https://docs.flutter.dev/get-started/install/macos），裝好重新開終端機再執行"
 command -v node >/dev/null || die "找不到 Node.js（部署時用過，應該已經裝好）"
-[ -d "$REPO_DIR/.git" ] || die "找不到程式碼資料夾 $REPO_DIR（請先跑過部署腳本）"
+[ -d "$REPO_DIR/.git" ] || die "找不到程式碼資料夾 ${REPO_DIR}（請先跑過部署腳本）"
 git -C "$REPO_DIR" pull --ff-only || die "更新程式碼失敗"
 ok "Flutter $(flutter --version 2>/dev/null | head -1 | awk '{print $2}')、程式碼已是最新版"
 
@@ -81,13 +81,13 @@ if [ "$TARGET" = ios ]; then
       });')
     [ -n "${DEVTYPE:-}" ] || die "找不到可用的 iOS 模擬器版本。請到 Xcode → Settings → Components 下載 iOS"
     SIM_UDID=$(xcrun simctl create "$SIM_NAME" "$DEVTYPE" "$RUNTIME") || die "建立模擬器失敗"
-    ok "已建立 Neara 專用模擬器「$SIM_NAME」"
+    ok "已建立 Neara 專用模擬器「${SIM_NAME}」"
   fi
-  bold "打開「$SIM_NAME」模擬器…（其他專案的模擬器不會被關掉）"
+  bold "打開「${SIM_NAME}」模擬器…（其他專案的模擬器不會被關掉）"
   xcrun simctl boot "$SIM_UDID" 2>/dev/null || true   # 已經開著會回報錯誤，忽略
   open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID"
 else
-  bold "打開 Android 模擬器（$ANDROID_EMU）…"
+  bold "打開 Android 模擬器（${ANDROID_EMU}）…"
   flutter emulators --launch "$ANDROID_EMU" >/dev/null 2>&1 &
 fi
 
@@ -108,7 +108,7 @@ for _ in $(seq 1 36); do
   sleep 5
 done
 [ -n "$DEVICE" ] || die "等了 3 分鐘模擬器還沒開好。等它完全開機後再執行一次這支腳本"
-ok "模擬器已就緒（$DEVICE）"
+ok "模擬器已就緒（${DEVICE}）"
 
 # ------------------------------------------------------------------ 4. 建置並打開
 step "4/4 建置並打開 App（第一次比較久，請耐心等）"
