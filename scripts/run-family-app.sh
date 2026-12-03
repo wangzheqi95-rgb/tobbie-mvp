@@ -59,10 +59,33 @@ else
   die "找不到模擬器。iPhone：安裝 App Store 的 Xcode，打開一次同意條款，再到 Xcode → Settings → Components 下載 iOS 模擬器。Android：打開 Android Studio → Device Manager → 建立一台虛擬手機"
 fi
 
+SIM_NAME="Neara iPhone"
 if [ "$TARGET" = ios ]; then
   command -v pod >/dev/null || die "iPhone 模擬器需要 CocoaPods：brew install cocoapods，裝好再執行"
-  bold "打開 iPhone 模擬器…"
-  open -a Simulator
+  # Neara 專用一台模擬器，不跟其他專案搶（其他專案正在用的模擬器不會被動到）
+  SIM_UDID=$(xcrun simctl list devices available -j | node -e '
+    let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      const all = Object.values(JSON.parse(s).devices).flat();
+      const d = all.find((x) => x.name === process.argv[1]);
+      if (d) process.stdout.write(d.udid);
+    });' "$SIM_NAME")
+  if [ -z "$SIM_UDID" ]; then
+    # 用最新的 iOS 版本、該版本支援的最新一款 iPhone 建立
+    read -r RUNTIME DEVTYPE < <(xcrun simctl list runtimes -j | node -e '
+      let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+        const rt = JSON.parse(s).runtimes.filter((r) => r.isAvailable && r.platform === "iOS")
+          .sort((a, b) => a.version.localeCompare(b.version, undefined, { numeric: true })).pop();
+        if (!rt) return;
+        const phones = (rt.supportedDeviceTypes || []).filter((t) => t.productFamily === "iPhone");
+        if (phones.length) process.stdout.write(rt.identifier + " " + phones[phones.length - 1].identifier);
+      });')
+    [ -n "${DEVTYPE:-}" ] || die "找不到可用的 iOS 模擬器版本。請到 Xcode → Settings → Components 下載 iOS"
+    SIM_UDID=$(xcrun simctl create "$SIM_NAME" "$DEVTYPE" "$RUNTIME") || die "建立模擬器失敗"
+    ok "已建立 Neara 專用模擬器「$SIM_NAME」"
+  fi
+  bold "打開「$SIM_NAME」模擬器…（其他專案的模擬器不會被關掉）"
+  xcrun simctl boot "$SIM_UDID" 2>/dev/null || true   # 已經開著會回報錯誤，忽略
+  open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID"
 else
   bold "打開 Android 模擬器（$ANDROID_EMU）…"
   flutter emulators --launch "$ANDROID_EMU" >/dev/null 2>&1 &
@@ -75,10 +98,12 @@ for _ in $(seq 1 36); do
     let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
       try {
         const want = process.argv[1];
-        const d = JSON.parse(s).find((x) => x.emulator && (want === "ios" ? x.targetPlatform === "ios" : String(x.targetPlatform).startsWith("android")));
+        const list = JSON.parse(s);
+        const d = want === "ios" ? list.find((x) => x.id === process.argv[2])
+          : list.find((x) => x.emulator && String(x.targetPlatform).startsWith("android"));
         if (d) process.stdout.write(d.id);
       } catch {}
-    });' "$TARGET")
+    });' "$TARGET" "${SIM_UDID:-}")
   [ -n "$DEVICE" ] && break
   sleep 5
 done
