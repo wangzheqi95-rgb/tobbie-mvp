@@ -165,6 +165,10 @@ async function handleLine(req, env, fetchFn) {
   return new Response(null, { status: 200 });
 }
 
+/** 只回報每個金鑰「有沒有設」，不回傳內容。 */
+const secretStatus = (env) => Object.fromEntries(
+  ["FIREBASE_SA", "GEMINI_KEY", "LINE_CHANNEL_TOKEN", "LINE_CHANNEL_SECRET", "AGORA_APP_ID", "AGORA_APP_CERT"].map((k) => [k, !!env[k]]));
+
 export async function handle(req, env, fetchFn = fetch) {
   const url = new URL(req.url);
   const p = url.pathname.replace(/\/+$/, "");
@@ -172,7 +176,17 @@ export async function handle(req, env, fetchFn = fetch) {
   const m = /^\/api\/app\/([A-Za-z]+)$/.exec(p);
   if (m) return handleApp(req, env, m[1], fetchFn);
   if (p === "/line/webhook" && req.method === "POST") return handleLine(req, env, fetchFn);
-  if (p === "" || p === "/health") return json({ ok: true, service: "neara" });
+  if (p === "" || p === "/health") {
+    // ?deep=1：順便確認服務帳戶金鑰能不能讀資料庫（讀一筆不存在的資料，不會寫入任何東西）
+    if (url.searchParams.get("deep") !== "1") return json({ ok: true, service: "neara" });
+    try {
+      await makeDeps(env, fetchFn).db.collection("_health").doc("ping").get();
+      return json({ ok: true, service: "neara", firestore: "ok", secrets: secretStatus(env) });
+    } catch (e) {
+      console.error("health", e && e.message);
+      return json({ ok: false, service: "neara", firestore: "連不上資料庫：服務帳戶金鑰（FIREBASE_SA）沒設或不對", secrets: secretStatus(env) }, 503);
+    }
+  }
   return json({ ok: false, error: "沒有這個路徑" }, 404);
 }
 

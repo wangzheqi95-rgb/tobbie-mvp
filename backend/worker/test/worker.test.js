@@ -147,8 +147,13 @@ test("完整流程：註冊 → 配對 → 事件 → 警報通知 → 升級 �
   assert.deepEqual((await db().collection("devices").doc(devId).get()).data().guardianOrder, [A]);
   assert.ok(g.sent.oauth <= 1, "Google 權杖有重複使用");
 
-  // 健康檢查
+  // 健康檢查：深度檢查會實際讀資料庫，只回報金鑰有沒有設
   assert.equal((await call("GET", "/health")).status, 200);
+  const deep = await (await call("GET", "/health?deep=1")).json();
+  assert.equal(deep.firestore, "ok");
+  assert.equal(deep.secrets.AGORA_APP_ID, true);
+  assert.equal(deep.secrets.GEMINI_KEY, false);
+  assert.ok(!JSON.stringify(deep).includes("970CA35d"), "不洩漏金鑰內容");
 });
 
 test("排程：每晚摘要分批跑、每台一天只發一次；離線只通知一次", async () => {

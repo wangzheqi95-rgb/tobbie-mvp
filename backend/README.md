@@ -26,6 +26,12 @@
 
 Firebase 專案 `neara-care` 維持免費方案即可（Authentication Email 登入、Firestore asia-east1 已開好）。
 
+**最簡單：一鍵部署腳本**（在 Mac 終端機貼上，跟著畫面做，約 15 分鐘；可以重複執行）：
+```
+cd ~/Documents/機器人 && git clone https://github.com/wangzheqi95-rgb/tobbie-mvp.git ; bash tobbie-mvp/scripts/deploy-free.sh
+```
+腳本做的事跟下面 1–4 步一樣，最後會自動檢查（`/health?deep=1` 會實際讀一次資料庫，並列出哪些金鑰還沒設）。下面是手動版：
+
 1. **下載服務帳戶金鑰**（Worker 用它代表後端讀寫資料庫、發推播）：
    Firebase 主控台 → 專案設定 → 服務帳戶 → 「產生新的私密金鑰」→ 下載 JSON。
    這個檔案等於後端的萬用鑰匙：不要上傳 GitHub、不要傳給任何人（包括 Claude），設定完可以刪掉。
@@ -34,7 +40,7 @@ Firebase 專案 `neara-care` 維持免費方案即可（Authentication Email 登
    npm install -g firebase-tools
    firebase login
    cd backend
-   firebase deploy --only firestore,hosting
+   firebase deploy --only firestore,hosting      # 會先把 ../guardian-web 複製到 hosting-dist 再上傳
    ```
 3. **部署 Worker**：
    ```
