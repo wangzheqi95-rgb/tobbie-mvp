@@ -38,7 +38,7 @@ android {
     androidResources { noCompress += "task" }
 }
 
-kotlin { jvmToolchain(17) }
+// 不指定 JDK 版本（toolchain）：用 Android Studio 附的 Java（21）編譯，輸出成 Java 17 相容的位元碼（上面的 compileOptions／jvmTarget）
 
 dependencies {
     implementation(project(":core"))
