@@ -230,8 +230,8 @@ class CareController(
     private fun callTick(inc: Incident) {
         val i = callPlan?.due(now(), ackedBy != null) ?: return
         val (who, phone) = callList[i]
-        alarmSound.stop() // 警報聲會蓋過通話，撥號前先停
         val ok = ui.placeCall(who, phone)
+        if (ok) alarmSound.stop() // 警報聲會蓋過通話；撥不出去（例如沒有 SIM 卡）就繼續響
         val line = if (ok) "自動撥號給 $who" else "撥號給 $who 失敗（請確認 SIM 卡與電話權限）"
         inc.say("系統", line, now()); ui.log(line)
         scope.launch { cloud.saveIncident(inc, null, false) }
@@ -268,8 +268,8 @@ class CareController(
 
     /** 警報中的「打 119」（用這支手機的 SIM 卡）。 */
     fun call119() {
-        alarmSound.stop()
         val ok = ui.placeCall("119", "119")
+        if (ok) alarmSound.stop()
         incident?.let { inc -> inc.say("系統", if (ok) "長輩在機器人上撥打 119" else "撥打 119 失敗（請確認 SIM 卡與電話權限）", now()); scope.launch { cloud.saveIncident(inc, null, false) } }
     }
 
