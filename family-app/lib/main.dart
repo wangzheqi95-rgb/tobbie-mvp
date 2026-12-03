@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
@@ -11,9 +13,15 @@ import 'util.dart';
 /// Neara 家屬 App：收警報、看事件報告、管理長者資料、綁定機器人與 LINE。
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  debugPrint('[Neara] 連線 Firebase…');
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-  await Notifications.init();
+  debugPrint('[Neara] Firebase 已連線，顯示畫面');
   runApp(const NearaFamilyApp());
+  // 推播設定放到背景：模擬器沒有推播、或使用者沒給權限時可能失敗或卡住，都不能擋住畫面
+  unawaited(Notifications.init()
+      .timeout(const Duration(seconds: 15))
+      .then((_) => debugPrint('[Neara] 推播設定完成'))
+      .catchError((Object e) => debugPrint('[Neara] 推播設定沒完成（不影響使用）：$e')));
 }
 
 class NearaFamilyApp extends StatelessWidget {
