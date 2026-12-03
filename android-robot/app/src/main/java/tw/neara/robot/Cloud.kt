@@ -72,6 +72,8 @@ class Cloud(private val prefs: Prefs, private val filesDir: File) {
                 cfg.optString("elderName").takeIf { it.isNotBlank() }?.let { prefs.elderName = it }
                 if (cfg.has("profile")) prefs.profile = cfg.optString("profile")
                 cfg.optJSONArray("callList")?.let { prefs.callListJson = it.toString() }
+                if (cfg.has("faceRecognition")) prefs.faceConsent = cfg.optBoolean("faceRecognition")
+                cfg.optJSONArray("people")?.let { prefs.peopleJson = it.toString() }
             }
             val ids = r.optJSONArray("resolvedIncidents")
             val acks = r.optJSONArray("ackedIncidents")

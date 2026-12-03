@@ -35,6 +35,10 @@ class Prefs(ctx: Context) {
     var autoCall: Boolean by bool("autoCall", true)             // 警報時用這支手機的 SIM 卡撥給家人
     var callListJson: String by str("callList", "[]")           // 後端心跳帶來的撥號清單（依監護人順序）
     var fcmToken: String? by str("fcmToken")                    // 視訊來電推播
+    var faceConsent: Boolean by bool("faceConsent", false)      // 家屬在 App 同意人臉辨識（後端同步）
+    var faceThreshold: Float by float("faceThreshold", 0.05f)  // 臉型差距小於這個才算認得（越小越嚴格）
+    var peopleJson: String by str("people", "[]")              // 可以登記的名字（長輩＋家人，後端同步）
+    var enrollName: String by str("enrollName", "")            // 設定頁按「登記人臉」後，回到表情臉要登記的人
 
     // ---- 小工具：用屬性代理讀寫 SharedPreferences
     private fun str(k: String, d: String) = object : kotlin.properties.ReadWriteProperty<Any, String> {

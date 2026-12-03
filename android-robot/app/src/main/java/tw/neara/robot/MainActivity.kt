@@ -30,8 +30,10 @@ import androidx.lifecycle.lifecycleScope
 import com.google.firebase.messaging.FirebaseMessaging
 import android.widget.FrameLayout
 import android.widget.Toast
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import tw.neara.core.CareState
 import tw.neara.core.FaceButton
 import tw.neara.core.Mood
@@ -181,6 +183,7 @@ class MainActivity : AppCompatActivity(), CareUi {
         }
         startCamera()
         care.start()
+        lifecycleScope.launch { faceLoop() }
         lifecycleScope.launch {
             val code = cloud.ensureRegistered()
             pairingCode = code
@@ -192,6 +195,48 @@ class MainActivity : AppCompatActivity(), CareUi {
             refreshPairing()
         }
         connectChassis()
+    }
+
+    // ---------------------------------------------------------------- 人臉辨識（家屬同意才啟動）
+    private var faces: FaceRecognizer? = null
+
+    private suspend fun faceLoop() {
+        while (true) {
+            delay(1500)
+            if (!prefs.faceConsent) {
+                // 家屬關掉同意：刪掉手機上的臉部資料
+                faces?.let { it.wipe(); it.close(); faces = null; log("已關閉人臉辨識並刪除臉部資料") }
+                if (FaceRecognizer.enrolledNames(this).isNotEmpty()) java.io.File(filesDir, "faces.json").delete()
+                prefs.enrollName = ""
+                continue
+            }
+            val fr = faces ?: runCatching { FaceRecognizer(this, prefs) }.onFailure { log("人臉辨識無法啟動：${it.message}") }.getOrNull()?.also { faces = it } ?: continue
+            // 設定頁刪掉某人時檔案會變，重新載入
+            if (FaceRecognizer.enrolledNames(this) != fr.names) { fr.close(); faces = null; continue }
+            if (prefs.enrollName.isNotBlank()) { enroll(fr, prefs.enrollName); prefs.enrollName = ""; continue }
+            if (fr.names.isEmpty() || care.state != tw.neara.core.CareState.MONITOR && care.state != tw.neara.core.CareState.CHAT) continue
+            val bmp = analyzer?.lastBitmap ?: continue
+            val res = withContext(Dispatchers.Default) { runCatching { fr.recognize(bmp) }.getOrDefault(emptyList()) }
+            if (res.isNotEmpty()) care.onFaces(res)
+        }
+    }
+
+    /** 登記一個人：請他看著螢幕，收 15 組正面的臉（最多等 25 秒）。 */
+    private suspend fun enroll(fr: FaceRecognizer, name: String) {
+        val hello = "${name}，請看著我的臉，保持不動幾秒鐘。"
+        bubble(hello); voice.speak(hello)
+        val samples = mutableListOf<DoubleArray>()
+        val until = System.currentTimeMillis() + 25_000
+        while (samples.size < 15 && System.currentTimeMillis() < until) {
+            delay(400)
+            val bmp = analyzer?.lastBitmap ?: continue
+            val sigs = withContext(Dispatchers.Default) { runCatching { fr.signatures(bmp) }.getOrDefault(emptyList()) }
+            if (sigs.size == 1) samples += sigs[0] // 畫面裡只有一張臉才收，避免收到別人
+            infoView.text = "登記 $name：${samples.size} / 15"
+        }
+        val done = if (samples.size >= 8) { fr.enroll(name, samples); "好，我記住${name}了！" } else "我看不清楚，請靠近一點、臉朝著我，再試一次。"
+        bubble(done); voice.speak(done); delay(3000); bubble(null)
+        log("登記人臉 $name：${samples.size} 組${if (samples.size >= 8) "，完成" else "，失敗"}")
     }
 
     private fun connectChassis() {

@@ -282,3 +282,15 @@ test("活動辨識：心跳帶現在的活動、每小時摘要存成一天一�
   assert.ok(n2.skipped, "6 小時內不重複");
   await assert.rejects(H.route(d, req("POST", "/api/device/notice", { kind: "spam" }, auth)), /kind/);
 });
+
+test("人臉辨識同意：家人開關會記錄誰、何時，機器人心跳拿得到同意狀態與可登記的名字", async () => {
+  const { f, d, devId, auth } = await setup();
+  let hb = await H.route(d, req("POST", "/api/device/heartbeat", {}, auth));
+  assert.equal(hb.config.faceRecognition, false, "預設不開");
+  assert.deepEqual(hb.config.people, ["王阿嬤", "大明", "小美", "阿華"]);
+  await H.updateDeviceConfig(d, "mei", { deviceId: devId, faceRecognition: true });
+  assert.equal(f.store.docs.get(`devices/${devId}`).faceRecognition.by, "mei");
+  hb = await H.route(d, req("POST", "/api/device/heartbeat", {}, auth));
+  assert.equal(hb.config.faceRecognition, true);
+  await assert.rejects(H.updateDeviceConfig(d, "stranger", { deviceId: devId, faceRecognition: true }), /沒有權限/);
+});

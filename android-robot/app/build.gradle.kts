@@ -70,4 +70,15 @@ val downloadPoseModel by tasks.registering {
             .openStream().use { input -> out.outputStream().use { input.copyTo(it) } }
     }
 }
-tasks.named("preBuild") { dependsOn(downloadPoseModel) }
+// 人臉辨識用的臉部特徵點模型（Google MediaPipe，Apache 2.0，約 3.6 MB）
+val downloadFaceModel by tasks.registering {
+    val out = file("src/main/assets/face_landmarker.task")
+    outputs.file(out)
+    onlyIf { !out.exists() }
+    doLast {
+        out.parentFile.mkdirs()
+        URL("https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task")
+            .openStream().use { input -> out.outputStream().use { input.copyTo(it) } }
+    }
+}
+tasks.named("preBuild") { dependsOn(downloadPoseModel, downloadFaceModel) }

@@ -136,6 +136,34 @@ class SettingsActivity : AppCompatActivity() {
         })
         hint("關閉時（預設）是測試模式：按「打 119」只會說「測試模式，沒有真的撥打」，並記在事件報告裡。")
 
+        title("人臉辨識（認得是誰）")
+        if (!prefs.faceConsent) {
+            hint("家屬還沒在家屬 App「長輩資料 → 人臉辨識」同意，所以目前不會辨識、也不能登記。")
+        } else {
+            hint("只存臉型比例數字、不存照片，資料只在這支手機上。家屬在 App 關掉同意，這裡的資料會全部刪除。")
+            val enrolled = FaceRecognizer.enrolledNames(this)
+            hint(if (enrolled.isEmpty()) "還沒有登記任何人。" else "已登記：${enrolled.joinToString("、")}")
+            col.addView(Button(this).apply {
+                text = "登記人臉"
+                setOnClickListener {
+                    val people = runCatching { org.json.JSONArray(prefs.peopleJson).let { a -> List(a.length()) { a.getString(it) } } }.getOrDefault(emptyList())
+                        .ifEmpty { listOf(prefs.elderName.ifBlank { "長輩" }) }
+                    AlertDialog.Builder(this@SettingsActivity)
+                        .setTitle("要登記誰？")
+                        .setItems(people.toTypedArray()) { _, i ->
+                            prefs.enrollName = people[i]
+                            Toast.makeText(this@SettingsActivity, "回到表情臉後，請${people[i]}看著螢幕幾秒鐘", Toast.LENGTH_LONG).show()
+                            finish()
+                        }.show()
+                }
+            })
+            for (n in enrolled) col.addView(Button(this).apply {
+                text = "刪除「$n」的臉部資料"
+                setOnClickListener { FaceRecognizer.removeFromFile(this@SettingsActivity, n); Toast.makeText(this@SettingsActivity, "已刪除 $n", Toast.LENGTH_SHORT).show(); recreate() }
+            })
+            num("辨識嚴格度（臉型差距門檻，預設 0.05；常認錯人就調小，常認不出來就調大）", { prefs.faceThreshold }, { prefs.faceThreshold = (it.toFloatOrNull() ?: 0.05f).coerceIn(0.01f, 0.2f) })
+        }
+
         title("專用裝置")
         check("螢幕固定（長者無法跳出 App）", { prefs.kioskLock }, { prefs.kioskLock = it })
         hint("要開機直接進入：系統設定 → 應用程式 → 預設應用程式 → 主畫面，選「Neara 照護機器人」。")

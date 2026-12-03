@@ -64,7 +64,12 @@ async function register(deps, body) {
   return { deviceKey, ...(await issuePairingCode(deps, deviceId)) };
 }
 
-const configOf = (d) => ({ elderName: d.elderName || "", profile: d.profile || "", settings: d.settings || {} });
+const configOf = (d) => ({
+  elderName: d.elderName || "", profile: d.profile || "", settings: d.settings || {},
+  // 人臉辨識：家屬同意了才能在機器人上登記臉；people＝可以登記的名字（長輩＋家人）
+  faceRecognition: !!(d.faceRecognition && d.faceRecognition.enabled),
+  people: [d.elderName || "長輩", ...Object.values(d.memberNames || {})].filter((x, i, a) => x && a.indexOf(x) === i).slice(0, 12),
+});
 
 /** 機器人自動撥號清單：依監護人順序，只放有填電話、且沒關掉「緊急時自動來電」的人。 */
 async function callListOf(deps, device) {
@@ -519,6 +524,8 @@ async function updateDeviceConfig(deps, uid, data) {
   if (typeof data.elderName === "string") patch.elderName = data.elderName.slice(0, 20);
   if (typeof data.profile === "string") patch.profile = data.profile.slice(0, 2000);
   if (data.elder && typeof data.elder === "object") Object.assign(patch, C.elderProfile(data.elder)); // 表單欄位會覆蓋 profile 文字
+  // 人臉辨識同意：記錄誰、什麼時候同意或關閉（關閉時機器人會刪掉手機上的臉部資料）
+  if (typeof data.faceRecognition === "boolean") patch.faceRecognition = { enabled: data.faceRecognition, by: uid, at: deps.now() };
   await dref.update(patch);
   await audit(deps, uid, "updateDeviceConfig", { deviceId: dref.id, fields: Object.keys(patch) });
   return { ok: true };

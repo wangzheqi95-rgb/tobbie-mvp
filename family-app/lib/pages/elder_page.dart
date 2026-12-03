@@ -20,6 +20,7 @@ class _ElderPageState extends State<ElderPage> {
   final _allergies = TextEditingController();
   final _history = TextEditingController();
   bool _loaded = false, _busy = false;
+  bool _face = false; // 人臉辨識同意（立刻生效，不用按儲存）
 
   @override
   void initState() {
@@ -28,6 +29,7 @@ class _ElderPageState extends State<ElderPage> {
       final d = s.data() ?? {};
       final e = Map<String, dynamic>.from(d['elder'] ?? {});
       _name.text = d['elderName'] ?? '';
+      _face = (d['faceRecognition'] as Map?)?['enabled'] == true;
       _age.text = e['age'] ?? '';
       _living.text = e['living'] ?? '';
       _meds.text = e['meds'] ?? '';
@@ -49,6 +51,32 @@ class _ElderPageState extends State<ElderPage> {
       if (mounted) { toast(context, '已儲存，機器人一分鐘內會同步'); Navigator.pop(context); }
     } catch (e) {
       if (mounted) toast(context, '儲存失敗：${errText(e)}');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// 打開前先說清楚會做什麼、存什麼（個資法：臉部特徵屬敏感資料，要明確同意）。
+  Future<void> _toggleFace(bool on) async {
+    if (on) {
+      final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(
+        title: const Text('開啟人臉辨識？'),
+        content: const Text('開啟後，可以在機器人的設定裡登記長輩和家人的臉，機器人就能叫出名字打招呼，也分得出家人和陌生人。\n\n'
+            '・只存「臉型比例」的數字，不存照片\n・資料只放在機器人手機裡，不會上傳\n・登記前請先取得被登記的人（包括長輩）同意\n'
+            '・隨時可以在這裡關掉，關掉後機器人上的臉部資料會全部刪除', style: TextStyle(height: 1.6)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('先不要')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('同意並開啟')),
+        ],
+      ));
+      if (ok != true) return;
+    }
+    setState(() => _busy = true);
+    try {
+      await functions.httpsCallable('updateDeviceConfig').call({'deviceId': widget.deviceId, 'faceRecognition': on});
+      if (mounted) { setState(() => _face = on); toast(context, on ? '已開啟，請到機器人「設定 → 登記人臉」' : '已關閉，機器人一分鐘內會刪除臉部資料'); }
+    } catch (e) {
+      if (mounted) toast(context, '設定失敗：${errText(e)}');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -86,6 +114,13 @@ class _ElderPageState extends State<ElderPage> {
           _field('過敏', _allergies),
           _field('病史與注意事項', _history, lines: 2, hint: '例如：曾中風、使用助行器'),
         ])),
+        const SizedBox(height: 14),
+        Container(padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4), decoration: cardDecoration, child: SwitchListTile(
+          value: _face,
+          onChanged: _busy ? null : _toggleFace,
+          title: const Text('人臉辨識', style: TextStyle(fontWeight: FontWeight.w600)),
+          subtitle: const Text('讓機器人認得長輩和家人（只在機器人上比對，不存照片）', style: TextStyle(color: brandMuted)),
+        )),
       ]),
     );
   }

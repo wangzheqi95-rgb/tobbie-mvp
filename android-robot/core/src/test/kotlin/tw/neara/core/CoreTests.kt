@@ -140,6 +140,43 @@ private fun followTests() {
     }
 }
 
+/** 假臉：478 點；shape 調整眼距、鼻長、嘴寬、下巴，jitter 模擬每幀的小誤差，yaw 模擬轉頭。 */
+private fun fakeFace(shape: DoubleArray, jitter: Double, rnd: java.util.Random, yaw: Double = 0.0): List<Point3> {
+    val pts = MutableList(478) { Point3(0.5, 0.5, 0.0) }
+    fun set(i: Int, x: Double, y: Double, z: Double = 0.0) {
+        val jx = rnd.nextGaussian() * jitter; val jy = rnd.nextGaussian() * jitter
+        pts[i] = Point3(0.5 + (x - 0.5) * Math.cos(yaw) + z * Math.sin(yaw) + jx, y + jy, z)
+    }
+    val (eye, nose, mouth, chin) = listOf(shape[0], shape[1], shape[2], shape[3])
+    set(33, 0.5 - eye, 0.40); set(133, 0.5 - eye * 0.4, 0.40); set(362, 0.5 + eye * 0.4, 0.40); set(263, 0.5 + eye, 0.40)
+    set(1, 0.5, 0.40 + nose, -0.05); set(168, 0.5, 0.38, -0.02); set(98, 0.47, 0.40 + nose * 0.9); set(327, 0.53, 0.40 + nose * 0.9)
+    set(61, 0.5 - mouth, 0.58); set(291, 0.5 + mouth, 0.58); set(13, 0.5, 0.57); set(14, 0.5, 0.60)
+    set(152, 0.5, 0.60 + chin); set(234, 0.5 - eye * 1.5, 0.48); set(454, 0.5 + eye * 1.5, 0.48)
+    set(70, 0.5 - eye, 0.35); set(300, 0.5 + eye, 0.35); set(10, 0.5, 0.25)
+    return pts
+}
+
+private fun faceTests() {
+    val rnd = java.util.Random(7)
+    val grandma = doubleArrayOf(0.10, 0.10, 0.06, 0.12)
+    val daughter = doubleArrayOf(0.11, 0.08, 0.05, 0.10)
+    fun sigs(shape: DoubleArray, n: Int, jitter: Double = 0.002) = (0 until n).mapNotNull { FaceSignature.of(fakeFace(shape, jitter, rnd), 1.0) }
+    val m = FaceMatcher()
+    m.enroll("王阿嬤", sigs(grandma, 15)); m.enroll("小美", sigs(daughter, 15))
+    val r1 = sigs(grandma, 20).map { m.match(it).name }
+    val r2 = sigs(daughter, 20).map { m.match(it).name }
+    check("認得阿嬤（20 次中 ≥ 18 次）", r1.count { it == "王阿嬤" } >= 18, "$r1")
+    check("認得小美，不會認成阿嬤", r2.count { it == "小美" } >= 18 && r2.none { it == "王阿嬤" }, "$r2")
+    val stranger = doubleArrayOf(0.09, 0.13, 0.08, 0.15)
+    val r3 = sigs(stranger, 20).map { m.match(it).name }
+    check("陌生人認不出來（不會亂叫名字）", r3.count { it != null } <= 1, "$r3")
+    check("側臉不比對", FaceSignature.of(fakeFace(grandma, 0.0, rnd, yaw = 0.9), 1.0) == null)
+    val saved = m.toJson()
+    check("存檔只有名字和數字", saved.contains("王阿嬤") && !saved.contains("jpg"))
+    m.remove("小美")
+    check("刪除登記", m.people.map { it.name } == listOf("王阿嬤"))
+}
+
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "miio-encode") return miioEncode(args)
     if (args.firstOrNull() == "miio-decode") return miioDecode(args)
@@ -250,6 +287,7 @@ fun main(args: Array<String>) {
 
     activityTests()
     followTests()
+    faceTests()
     println(if (failures == 0) "ALL PASS" else "$failures FAILED")
     if (failures > 0) kotlin.system.exitProcess(1)
 }

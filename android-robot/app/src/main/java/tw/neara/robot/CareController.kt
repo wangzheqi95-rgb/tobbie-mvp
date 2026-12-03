@@ -19,6 +19,7 @@ import tw.neara.core.ackLine
 import tw.neara.core.CareState
 import tw.neara.core.DetectorConfig
 import tw.neara.core.FallDetector
+import tw.neara.core.FaceMatch
 import tw.neara.core.FallReason
 import tw.neara.core.FollowMove
 import tw.neara.core.FollowPlanner
@@ -76,6 +77,11 @@ class CareController(
     @Volatile private var moving = false
     /** 還沒上傳成功的每小時活動摘要。 */
     private val pendingHours = mutableListOf<HourSummary>()
+    /** 最近認出的人（人臉辨識；家屬同意後才有）。 */
+    private var recognized: String? = null
+    private var recognizedAt = 0L
+    private var lastStrangerLog = 0L
+
     /** 現在的活動（給維護面板與心跳）。 */
     val activity: Activity get() = tracker.activity
 
@@ -340,6 +346,17 @@ class CareController(
         scope.launch { delay(20_000); if (state == CareState.COOLDOWN) setState(CareState.MONITOR) }
     }
 
+    /** 人臉辨識結果（每 1.5 秒）：記住認出的人；陌生人只在本機記錄，不拍照、不上傳。 */
+    fun onFaces(res: List<FaceMatch>) {
+        val known = res.mapNotNull { it.name }
+        if (known.isNotEmpty()) { recognized = known.first(); recognizedAt = now() }
+        ui.info(res.joinToString("、") { m -> (m.name ?: "不認識") + "（差距 %.3f）".format(m.distance) })
+        if (res.any { it.name == null } && now() - lastStrangerLog > 10 * 60_000) { lastStrangerLog = now(); ui.log("看到不認識的人（只記錄在本機）") }
+    }
+
+    /** 早安要叫誰：10 秒內認出的人（不是長輩就叫他的名字），認不出來就叫長輩的稱呼。 */
+    private fun greetName(): String = recognized?.takeIf { now() - recognizedAt < 10_000 } ?: name
+
     // ---------------------------------------------------------------- 看懂狀況，需要時才關心
     private fun onTrigger(tr: CareTrigger) {
         val quiet = state != CareState.MONITOR || inCall || now() < cooldownUntil
@@ -350,7 +367,7 @@ class CareController(
                 ui.log("很久沒看到人 → 通知家人"); scope.launch { cloud.notice("notSeen", line) }
             }
             is CareTrigger.MorningGreeting -> if (!quiet) {
-                val line = Lines.morning(name); ui.log("早上第一次見面"); scope.launch { ui.bubble(line); voice.speak(line); delay(8000); if (state == CareState.MONITOR) ui.bubble(null) }
+                val line = Lines.morning(greetName()); ui.log("早上第一次見面"); scope.launch { ui.bubble(line); voice.speak(line); delay(8000); if (state == CareState.MONITOR) ui.bubble(null) }
             }
             is CareTrigger.NightWandering -> if (!quiet) {
                 val line = Lines.night(name); ui.log("半夜走動 ${tr.minutes} 分鐘"); scope.launch { ui.bubble(line); voice.speak(line); delay(10_000); if (state == CareState.MONITOR) ui.bubble(null) }
