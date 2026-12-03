@@ -2,7 +2,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 
-import 'firebase_options.dart'; // 由 `flutterfire configure` 產生（不進版控）
+import 'firebase_options.dart'; // Firebase 連線設定（公開資訊，已進版控）
 import 'notifications.dart';
 import 'pages/shell.dart';
 import 'pages/login_page.dart';

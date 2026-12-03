@@ -19,12 +19,20 @@
 
 ## 建置
 
+**最簡單：一鍵在模擬器打開**（Mac 終端機）：
+```
+bash ~/Documents/機器人/tobbie-mvp/scripts/run-family-app.sh
+```
+它會補上 Android／iOS 外殼（`flutter create`）、套用 `scripts/family-app-patch.mjs` 的設定（App ID `tw.neara.family`、名稱、權限、最低版本），
+偵測 iPhone／Android 模擬器後建置並打開。Firebase 連線設定已在 `lib/firebase_options.dart`（公開資訊），不用跑 flutterfire。下面是手動版：
+
+
 1. 安裝 Flutter（https://docs.flutter.dev/get-started/install）。
-2. 在這個資料夾執行 `flutter create --platforms=android,ios --org tw.neara .`（補上 android/ios 專案外殼，不會覆蓋 lib/）。
+2. 在這個資料夾執行 `flutter create --platforms=android,ios --org tw.neara --project-name neara_family .`（補上 android/ios 專案外殼，不會覆蓋 lib/），再執行 `node ../scripts/family-app-patch.mjs .`。
 3. 視訊需要的權限（`flutter create` 之後加）：
    - `android/app/src/main/AndroidManifest.xml`：`CAMERA`、`RECORD_AUDIO`、`MODIFY_AUDIO_SETTINGS`、`INTERNET`
    - `ios/Runner/Info.plist`：`NSCameraUsageDescription`、`NSMicrophoneUsageDescription`（寫「視訊通話時讓長輩看到你、聽到你」）
-4. `dart pub global activate flutterfire_cli`，再執行 `flutterfire configure`，選 Neara 的 Firebase 專案 → 會產生 `lib/firebase_options.dart`。
+4. Firebase 連線設定已經在 `lib/firebase_options.dart`（Firebase 已註冊 Android 與 iOS 版 `tw.neara.family`），不用再跑 flutterfire。
 5. `flutter run`（條款網址預設 `https://neara-care.web.app`，Firebase 專案名稱不同時加 `--dart-define=NEARA_WEB=https://你的專案.web.app`）。
 
 > 注意：這個環境裝不了 Flutter，**家屬 App 還沒有編譯過**。第一次 `flutter run` 如果有錯誤，把訊息貼給我修。
