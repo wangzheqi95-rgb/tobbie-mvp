@@ -22,6 +22,7 @@ class Prefs(ctx: Context) {
     var turnMs: Int by int("turnMs", 800)
     var approachMs: Int by int("approachMs", 1000)
     var swapLR: Boolean by bool("swapLR", false)
+    var follow: Boolean by bool("follow", true)                // 平常跟著長輩轉向、靠近（S6；Tobbie 只轉向）
     var useFrontCamera: Boolean by bool("frontCamera2", true)  // 前鏡頭：跟表情臉同一面，看著長輩（換過 key，舊設定一律改成前鏡頭）
     var confirmSec: Float by float("confirmSec", 3f)
     var requireFastFall: Boolean by bool("fastFall", true)

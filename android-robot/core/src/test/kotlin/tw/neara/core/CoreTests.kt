@@ -115,6 +115,31 @@ private fun activityTests() {
     }
 }
 
+private fun followTests() {
+    run {
+        val f = FollowPlanner()
+        check("人在中間 → 不動", f.update(0.52, 0.2, false, 10_000) == null)
+        val m = f.update(0.9, 0.2, false, 10_100)
+        check("人在右邊 → 往右轉，轉的時間跟偏移成比例", m is FollowMove.Turn && m.side == 'R' && m.ms in 300..500, "$m")
+        check("剛動過 4 秒內不再動", f.update(0.1, 0.2, false, 12_000) == null)
+        val l = f.update(0.1, 0.2, false, 14_200)
+        check("人在左邊 → 往左轉", l is FollowMove.Turn && l.side == 'L', "$l")
+    }
+    run {
+        val f = FollowPlanner()
+        check("人太遠（軀幹小）→ 往前", f.update(0.5, 0.08, false, 10_000) is FollowMove.Forward)
+        check("夠近就不前進", f.update(0.5, 0.35, false, 20_000) == null)
+        check("躺著不靠近", FollowPlanner().update(0.5, 0.05, true, 10_000) == null)
+    }
+    run {
+        val f = FollowPlanner()
+        f.update(0.8, 0.2, false, 100_000) // 最後看到在右邊（同時轉了一次）
+        var turns = 0
+        for (t in 105_000L..160_000L step 1000) { val m = f.update(null, null, false, t); if (m is FollowMove.Turn) { turns++; check("找人往最後看到的一側轉", m.side == 'R') } }
+        check("人不見了最多找 3 次", turns == 3, "$turns")
+    }
+}
+
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "miio-encode") return miioEncode(args)
     if (args.firstOrNull() == "miio-decode") return miioDecode(args)
@@ -224,6 +249,7 @@ fun main(args: Array<String>) {
     }
 
     activityTests()
+    followTests()
     println(if (failures == 0) "ALL PASS" else "$failures FAILED")
     if (failures > 0) kotlin.system.exitProcess(1)
 }

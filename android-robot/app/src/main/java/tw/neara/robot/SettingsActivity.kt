@@ -89,6 +89,8 @@ class SettingsActivity : AppCompatActivity() {
         num("轉向時間（毫秒）", { prefs.turnMs }, { prefs.turnMs = it.toIntOrNull() ?: 800 })
         num("跌倒時靠近長者（毫秒，0＝不靠近，上限 3000）", { prefs.approachMs }, { prefs.approachMs = (it.toIntOrNull() ?: 1000).coerceIn(0, 3000) })
         check("左右對調（轉錯方向時勾選）", { prefs.swapLR }, { prefs.swapLR = it })
+        check("平常跟著長輩轉向、靠近", { prefs.follow }, { prefs.follow = it })
+        hint("人偏離畫面中間就轉過去；離太遠會慢慢往前一小段（最快 0.15 m/s）。跌倒詢問與警報時不會動。")
         check("使用前鏡頭（跟表情臉同一面，建議）", { prefs.useFrontCamera }, { prefs.useFrontCamera = it })
 
         title("偵測")

@@ -20,6 +20,9 @@ import tw.neara.core.CareState
 import tw.neara.core.DetectorConfig
 import tw.neara.core.FallDetector
 import tw.neara.core.FallReason
+import tw.neara.core.FollowMove
+import tw.neara.core.FollowPlanner
+import tw.neara.core.torsoRatio
 import tw.neara.core.Incident
 import tw.neara.core.Lines
 import tw.neara.core.Observation
@@ -68,6 +71,9 @@ class CareController(
     private val alarmSound = AlarmSound()
     /** 看懂長輩在做什麼、什麼時候需要關心。 */
     private val tracker = ActivityTracker(startMs = System.currentTimeMillis())
+    /** 跟著長輩轉向、靠近（有底盤時）。 */
+    private val follower = FollowPlanner()
+    @Volatile private var moving = false
     /** 還沒上傳成功的每小時活動摘要。 */
     private val pendingHours = mutableListOf<HourSummary>()
     /** 現在的活動（給維護面板與心跳）。 */
@@ -114,6 +120,7 @@ class CareController(
         recordPose(poses, t, aspect)
         val person = poses.firstOrNull { measure(it, aspect, 0.3f) != null }
         tracker.update(person, aspect, t).forEach { onTrigger(it) }
+        follow(person, aspect, t)
         val armed = state in setOf(CareState.MONITOR, CareState.SUSPECT, CareState.CHAT) && t > cooldownUntil
         when (val o = detector.update(poses, t, aspect, armed)) {
             is Observation.Fall -> fall(o.px, o.reason)
@@ -123,6 +130,26 @@ class CareController(
             is Observation.Leaning -> { backToMonitor(); ui.info("傾斜中（軀幹 %.0f°）".format(o.deg)) }
             is Observation.Upright -> { backToMonitor(); ui.info("${tracker.activity.label}（軀幹 %.0f°，%d 人）".format(o.deg, o.persons)) }
             Observation.NoPerson -> if (state == CareState.MONITOR) ui.info("畫面中沒有偵測到人")
+        }
+    }
+
+    /** 平常（監測、冷卻、聊天）跟著長輩轉向、靠近；跌倒詢問與警報時不動，交給跌倒流程。 */
+    private fun follow(person: Pose?, aspect: Double, t: Long) {
+        if (!prefs.follow || chassis is NoChassis || inCall) return
+        if (state !in setOf(CareState.MONITOR, CareState.COOLDOWN, CareState.CHAT)) { follower.pause(t); return }
+        val m = person?.let { measure(it, aspect, 0.3f) }
+        val move = follower.update(m?.hipX, person?.let { torsoRatio(it) }, tracker.activity == Activity.LYING, t) ?: return
+        if (moving) return
+        moving = true
+        scope.launch {
+            try {
+                when (move) {
+                    is FollowMove.Turn -> dirFor(if (move.side == 'L') 0.0 else 1.0)?.let { chassis.turn(it, move.ms) }
+                    is FollowMove.Forward -> chassis.forward(move.ms)
+                }
+            } catch (e: Exception) {
+                ui.log("跟隨移動失敗：${e.message}")
+            } finally { moving = false }
         }
     }
 
@@ -154,6 +181,7 @@ class CareController(
     private fun fall(px: Double, reason: FallReason) {
         if (state in setOf(CareState.NAVIGATE, CareState.CONFIRM, CareState.ALERT)) return
         buttonAnswer = null
+        follower.pause(now())
         chatJob?.cancel(); voice.cancelListening(); voice.stopSpeaking(); ui.bubble(null)
         scope.launch { fallFlow(px, reason) }
     }
