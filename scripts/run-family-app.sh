@@ -2,7 +2,7 @@
 # 在 Mac 的模擬器上建置並打開 Neara 家屬 App。
 #
 # 在 Mac 終端機執行：
-#   bash ~/Documents/機器人/tobbie-mvp/scripts/run-family-app.sh
+#   git clone https://github.com/wangzheqi95-rgb/tobbie-mvp.git ~/Projects/neara ; bash ~/Projects/neara/scripts/run-family-app.sh
 #
 # 做的事：
 #   1. 檢查 Flutter、更新程式碼
@@ -14,7 +14,8 @@
 
 set -uo pipefail
 
-REPO_DIR="$HOME/Documents/機器人/tobbie-mvp"
+# 程式碼放英文路徑：Xcode 的套件工具（Swift Package Manager）遇到中文路徑會找不到檔案
+REPO_DIR="$HOME/Projects/neara"
 APP_DIR="$REPO_DIR/family-app"
 
 bold() { printf "\033[1m%s\033[0m\n" "$*"; }
@@ -28,8 +29,12 @@ ask()  { local a; read -r -p "$1 " a; printf "%s" "$a"; }
 step "1/4 檢查工具、更新程式碼"
 command -v flutter >/dev/null || die "找不到 Flutter。安裝方式：brew install --cask flutter（或 https://docs.flutter.dev/get-started/install/macos），裝好重新開終端機再執行"
 command -v node >/dev/null || die "找不到 Node.js（部署時用過，應該已經裝好）"
-[ -d "$REPO_DIR/.git" ] || die "找不到程式碼資料夾 ${REPO_DIR}（請先跑過部署腳本）"
-git -C "$REPO_DIR" pull --ff-only || die "更新程式碼失敗"
+if [ -d "$REPO_DIR/.git" ]; then
+  git -C "$REPO_DIR" pull --ff-only || die "更新程式碼失敗"
+else
+  git clone https://github.com/wangzheqi95-rgb/tobbie-mvp.git "$REPO_DIR" || die "下載程式碼失敗"
+fi
+case "$REPO_DIR" in *[!\ -~]*) die "程式碼路徑含中文或特殊字元（${REPO_DIR}），Xcode 會建置失敗";; esac
 ok "Flutter $(flutter --version 2>/dev/null | head -1 | awk '{print $2}')、程式碼已是最新版"
 
 # ------------------------------------------------------------------ 2. 專案外殼與設定

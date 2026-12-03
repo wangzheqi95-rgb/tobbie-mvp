@@ -21,7 +21,7 @@
 
 **最簡單：一鍵在模擬器打開**（Mac 終端機）：
 ```
-bash ~/Documents/機器人/tobbie-mvp/scripts/run-family-app.sh
+git clone https://github.com/wangzheqi95-rgb/tobbie-mvp.git ~/Projects/neara ; bash ~/Projects/neara/scripts/run-family-app.sh
 ```
 它會補上 Android／iOS 外殼（`flutter create`）、套用 `scripts/family-app-patch.mjs` 的設定（App ID `tw.neara.family`、名稱、權限、最低版本），
 偵測 iPhone／Android 模擬器後建置並打開。Firebase 連線設定已在 `lib/firebase_options.dart`（公開資訊），不用跑 flutterfire。下面是手動版：

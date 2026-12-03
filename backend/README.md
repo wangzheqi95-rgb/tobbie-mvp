@@ -28,7 +28,7 @@ Firebase 專案 `neara-care` 維持免費方案即可（Authentication Email 登
 
 **最簡單：一鍵部署腳本**（在 Mac 終端機貼上，跟著畫面做，約 15 分鐘；可以重複執行）：
 ```
-cd ~/Documents/機器人 && git clone https://github.com/wangzheqi95-rgb/tobbie-mvp.git ; bash tobbie-mvp/scripts/deploy-free.sh
+git clone https://github.com/wangzheqi95-rgb/tobbie-mvp.git ~/Projects/neara ; bash ~/Projects/neara/scripts/deploy-free.sh
 ```
 腳本做的事跟下面 1–4 步一樣，最後會自動檢查（`/health?deep=1` 會實際讀一次資料庫，並列出哪些金鑰還沒設）。下面是手動版：
 

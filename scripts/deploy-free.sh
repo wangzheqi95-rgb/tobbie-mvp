@@ -2,11 +2,11 @@
 # Neara 一鍵部署（Firebase 免費方案＋Cloudflare Workers）
 #
 # 在 Mac 終端機執行：
-#   cd ~/Documents/機器人 && git clone https://github.com/wangzheqi95-rgb/tobbie-mvp.git ; bash tobbie-mvp/scripts/deploy-free.sh
+#   git clone https://github.com/wangzheqi95-rgb/tobbie-mvp.git ~/Projects/neara ; bash ~/Projects/neara/scripts/deploy-free.sh
 #
 # 做的事：
 #   1. 檢查 Node.js、git
-#   2. 下載或更新程式碼到 ~/Documents/機器人/tobbie-mvp
+#   2. 下載或更新程式碼到 ~/Projects/neara（英文路徑）
 #   3. 登入 Firebase → 部署資料庫權限、索引、守護中心網頁
 #   4. 登入 Cloudflare → 部署 Worker → 下載服務帳戶金鑰並設定 → 依序貼上其他 5 個金鑰
 #   5. 自動檢查網址是否活著、金鑰是否都設好
@@ -17,7 +17,8 @@ set -uo pipefail
 
 PROJECT_ID="neara-care"
 REPO_URL="https://github.com/wangzheqi95-rgb/tobbie-mvp.git"
-REPO_DIR="$HOME/Documents/機器人/tobbie-mvp"
+# 程式碼放英文路徑：Xcode 的套件工具（Swift Package Manager）遇到中文路徑會找不到檔案
+REPO_DIR="$HOME/Projects/neara"
 WORKER_URL="https://neara-api.wangzheqi95.workers.dev"
 WEB_URL="https://neara-care.web.app"
 FIREBASE="npx -y firebase-tools@15.36.0"
