@@ -13,6 +13,7 @@ class Prefs(ctx: Context) {
     var deviceKey: String? by str("deviceKey")
     var backendUrl: String by str("backendUrl", BuildConfig.DEFAULT_BACKEND_URL)
     var elderName: String by str("elderName", "阿嬤")
+    var wakeWord: String by str("wakeWord", "小安")             // 叫它的名字才回應（離線辨識）
     var profile: String by str("profile", "")
     var chassis: String by str("chassis", "none")          // none / s6 / tobbie
     var s6Ip: String by str("s6Ip", "")

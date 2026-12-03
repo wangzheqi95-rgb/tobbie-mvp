@@ -57,6 +57,7 @@ class SettingsActivity : AppCompatActivity() {
 
         title("長者")
         text("稱呼", { prefs.elderName }, { prefs.elderName = it })
+        text("機器人的名字（叫它才回應；說「救命」「跌倒了」「好痛」不用叫名字）", { prefs.wakeWord }, { prefs.wakeWord = it.trim().ifBlank { "小安" } })
         text("基本資料、慣用藥物、過敏、緊急聯絡人（印在事件報告上）", { prefs.profile }, { prefs.profile = it }, lines = 4)
 
         title("雲端後端與家屬配對")

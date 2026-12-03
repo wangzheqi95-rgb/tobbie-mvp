@@ -5,3 +5,5 @@ local.properties
 *.iml
 captures/
 app/google-services.json
+app/src/main/assets/*.task
+app/src/main/assets/model-cn/

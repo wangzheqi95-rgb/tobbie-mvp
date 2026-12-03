@@ -87,6 +87,9 @@ class CareController(
 
     var state = CareState.IDLE; private set
     private var cooldownUntil = 0L
+    /** 長輩說「沒事」或警報解除後：要先看到人站／坐起來，才會再判定跌倒（最多等 10 分鐘），避免同一次躺著一直重複警報。 */
+    private var waitUpright = false
+    private var waitUprightUntil = 0L
     private var lastChatAt = 0L
     private var chatJob: Job? = null
     private var incident: Incident? = null
@@ -127,14 +130,15 @@ class CareController(
         val person = poses.firstOrNull { measure(it, aspect, 0.3f) != null }
         tracker.update(person, aspect, t).forEach { onTrigger(it) }
         follow(person, aspect, t)
-        val armed = state in setOf(CareState.MONITOR, CareState.SUSPECT, CareState.CHAT) && t > cooldownUntil
+        if (waitUpright && t > waitUprightUntil) waitUpright = false
+        val armed = state in setOf(CareState.MONITOR, CareState.SUSPECT, CareState.CHAT) && t > cooldownUntil && !waitUpright
         when (val o = detector.update(poses, t, aspect, armed)) {
             is Observation.Fall -> fall(o.px, o.reason)
             is Observation.Suspect -> { if (state == CareState.MONITOR) setState(CareState.SUSPECT); ui.info("疑似跌倒，確認中 %.1f / %.0f 秒".format(o.held, o.need)) }
             is Observation.VanishWaiting -> ui.info("人往下掉後消失，等待中 %.1f / %.0f 秒".format(o.gone, o.need))
             is Observation.LyingSlow -> ui.info("躺平，但不是快速倒下")
             is Observation.Leaning -> { backToMonitor(); ui.info("傾斜中（軀幹 %.0f°）".format(o.deg)) }
-            is Observation.Upright -> { backToMonitor(); ui.info("${tracker.activity.label}（軀幹 %.0f°，%d 人）".format(o.deg, o.persons)) }
+            is Observation.Upright -> { if (t > cooldownUntil) waitUpright = false; backToMonitor(); ui.info("${tracker.activity.label}（軀幹 %.0f°，%d 人）".format(o.deg, o.persons)) }
             Observation.NoPerson -> if (state == CareState.MONITOR) ui.info("畫面中沒有偵測到人")
         }
     }
@@ -250,10 +254,11 @@ class CareController(
         inc.close(Outcome.ALERTED, now())
         cloud.saveIncident(inc, null, false) // 後端收到 ALERTED 會立刻通知家屬與守護中心
         ui.alarm(true, if (cloud.enabled) "已通知家屬與守護中心" else "尚未設定雲端後端：只在本機警報")
-        alarmSound.start()
+        if (state == CareState.ALERT) alarmSound.start()
         scope.launch { runCatching { chassis.alarm(dir, prefs.turnMs) } }
         val msg = Lines.alarm(name)
         ui.bubble(msg); inc.say("機器人", msg, now()); voice.speak(msg)
+        if (state != CareState.ALERT) return // 講話途中已經按了「我沒事了」或被解除
         // 自動撥號：先撥第 1 位，之後由心跳每 10 秒檢查要不要撥下一位
         ackedBy = null
         callList = if (prefs.autoCall) cloud.callList() else emptyList()
@@ -268,10 +273,11 @@ class CareController(
 
     /** 警報中：時間到了就撥下一位家人（有人在 App 按「我來處理」就不再撥）。 */
     private fun callTick(inc: Incident) {
+        if (state != CareState.ALERT) return
         val i = callPlan?.due(now(), ackedBy != null) ?: return
         val (who, phone) = callList[i]
         val ok = ui.placeCall(who, phone)
-        if (ok) alarmSound.stop() // 警報聲會蓋過通話；撥不出去（例如沒有 SIM 卡）就繼續響
+        if (ok || state != CareState.ALERT) alarmSound.stop() // 警報聲會蓋過通話；撥不出去（例如沒有 SIM 卡）就繼續響
         val line = if (ok) "自動撥號給 $who" else "撥號給 $who 失敗（請確認 SIM 卡與電話權限）"
         inc.say("系統", line, now()); ui.log(line)
         scope.launch { cloud.saveIncident(inc, null, false) }
@@ -341,6 +347,7 @@ class CareController(
     private fun cooldown() {
         setState(CareState.COOLDOWN)
         cooldownUntil = now() + 20_000
+        waitUpright = true; waitUprightUntil = now() + 600_000
         lastChatAt = now()
         detector.reset()
         scope.launch { delay(20_000); if (state == CareState.COOLDOWN) setState(CareState.MONITOR) }
@@ -404,14 +411,30 @@ class CareController(
     /** 視訊通話中（不主動聊天，避免跟通話搶麥克風；跌倒偵測照常）。 */
     @Volatile var inCall = false
 
-    fun startChat(reason: String) {
+    /** 離線聽到「小安」：開始聊天（第一句改成「我在！」）。 */
+    fun onWakeWord() {
+        if (state == CareState.CHAT || inCall) return
+        if (state == CareState.COOLDOWN) setState(CareState.MONITOR)
+        startChat("叫了名字", "我在！${name}，怎麼了？")
+    }
+
+    /** 離線聽到緊急詞（救命、跌倒、好痛…）：不用叫名字，直接走跌倒詢問。 */
+    fun onHeardEmergency(word: String) {
+        if (state !in setOf(CareState.MONITOR, CareState.SUSPECT, CareState.CHAT, CareState.COOLDOWN)) return
+        ui.log("聽到「$word」")
+        waitUpright = false
+        if (state == CareState.CHAT) endChat()
+        fall(detector.lastPx, FallReason.CHAT)
+    }
+
+    fun startChat(reason: String, opening: String? = null) {
         if (state != CareState.MONITOR || inCall) return
         chatJob = scope.launch {
             setState(CareState.CHAT)
             lastChatAt = now()
             ui.log("開始主動關心（$reason）")
             val history = mutableListOf<Pair<String, String>>()
-            val first = Lines.greet(name, Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
+            val first = opening ?: Lines.greet(name, Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
             history += "model" to first
             ui.bubble(first); voice.speak(first)
             for (turn in 0 until 6) {

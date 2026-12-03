@@ -48,8 +48,22 @@ class Voice(private val ctx: Context, private val prefs: Prefs) {
         })
     }
 
+    /** 正在說話或聆聽時 true（離線待命要讓出麥克風、也不要聽到自己的聲音）。 */
+    var onBusy: ((Boolean) -> Unit)? = null
+    private val busyCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private fun busy(on: Boolean) {
+        val n = if (on) busyCount.incrementAndGet() else busyCount.decrementAndGet().coerceAtLeast(0)
+        if (on && n == 1) onBusy?.invoke(true)
+        if (!on && n == 0) onBusy?.invoke(false)
+    }
+
     /** 說完才回來；最多等「4 秒＋每字 0.4 秒」，避免 TTS 沒回報而卡住。 */
     suspend fun speak(text: String) {
+        busy(true)
+        try { speakInner(text) } finally { busy(false) }
+    }
+
+    private suspend fun speakInner(text: String) {
         if (!ready) { delay(300); if (!ready) return }
         tts.setSpeechRate(prefs.speechRate)
         tts.setPitch(prefs.speechPitch)
@@ -73,6 +87,11 @@ class Voice(private val ctx: Context, private val prefs: Prefs) {
      * false（聊天）：講完一句就結束。辨識器提早停止時會自動重開，直到時間用完。
      */
     suspend fun listen(sec: Int, earlyStop: Boolean): Heard {
+        busy(true)
+        try { return listenInner(sec, earlyStop) } finally { delay(300); busy(false) } // 多等一下，讓 Google 辨識器確實放開麥克風
+    }
+
+    private suspend fun listenInner(sec: Int, earlyStop: Boolean): Heard {
         if (!SpeechRecognizer.isRecognitionAvailable(ctx)) return Heard("", Answer.NONE)
         val endAt = System.currentTimeMillis() + sec * 1000L
         var text = ""

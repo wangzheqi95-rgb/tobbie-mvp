@@ -184,6 +184,12 @@ class MainActivity : AppCompatActivity(), CareUi {
         startCamera()
         care.start()
         lifecycleScope.launch { faceLoop() }
+        // 一直在聽（離線）：叫「小安」開始聊天；聽到救命、跌倒等緊急詞走跌倒詢問
+        wake = WakeListener(this, prefs.wakeWord,
+            onWake = { runOnUiThread { care.onWakeWord() } },
+            onEmergency = { w -> runOnUiThread { care.onHeardEmergency(w) } },
+            log = { log(it) }).also { it.start() }
+        voice.onBusy = { b -> runOnUiThread { wake?.pause(b || care.inCall) } }
         lifecycleScope.launch {
             val code = cloud.ensureRegistered()
             pairingCode = code
@@ -199,6 +205,7 @@ class MainActivity : AppCompatActivity(), CareUi {
 
     // ---------------------------------------------------------------- 人臉辨識（家屬同意才啟動）
     private var faces: FaceRecognizer? = null
+    private var wake: WakeListener? = null
 
     private suspend fun faceLoop() {
         while (true) {
@@ -399,6 +406,7 @@ class MainActivity : AppCompatActivity(), CareUi {
             videoCall = vc
             analyzer?.frameTap = { vc.pushFrame(it) } // 同一個鏡頭畫面給視訊；跌倒偵測繼續
             care.inCall = true
+            wake?.pause(true)
             callText.text = "與 $callFrom 視訊中"
             callLayer.visibility = View.VISIBLE
         }
@@ -415,6 +423,7 @@ class MainActivity : AppCompatActivity(), CareUi {
         analyzer?.frameTap = null
         videoCall?.leave(); videoCall = null
         care.inCall = false
+        wake?.pause(false)
         callLayer.visibility = View.GONE
         callId = null
         if (notify && id != null) lifecycleScope.launch { cloud.callAction(id, "end") }
@@ -424,7 +433,7 @@ class MainActivity : AppCompatActivity(), CareUi {
         endCall(notify = true)
         stopRinging()
         flash?.cancel()
-        care.stop(); voice.shutdown(); analyzer?.close(); cameraExec.shutdown()
+        care.stop(); wake?.close(); voice.shutdown(); analyzer?.close(); cameraExec.shutdown()
         super.onDestroy()
     }
 

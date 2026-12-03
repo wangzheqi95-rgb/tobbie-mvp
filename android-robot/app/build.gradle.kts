@@ -53,6 +53,8 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$camerax")
     implementation("androidx.camera:camera-view:$camerax")
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
+    implementation("com.alphacephei:vosk-android:0.3.75@aar")              // 離線喚醒詞（一直在聽）
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
     implementation("androidx.health.connect:connect-client:1.1.0-alpha07") // 智慧手錶（Health Connect）
     implementation(platform("com.google.firebase:firebase-bom:33.5.1"))
     implementation("com.google.firebase:firebase-messaging")             // 視訊來電響鈴
@@ -81,4 +83,23 @@ val downloadFaceModel by tasks.registering {
             .openStream().use { input -> out.outputStream().use { input.copyTo(it) } }
     }
 }
-tasks.named("preBuild") { dependsOn(downloadPoseModel, downloadFaceModel) }
+// 離線語音：Vosk 中文小模型（Apache 2.0，約 42 MB）。解壓到 assets/model-cn，並寫 uuid（模型版本，換版本時機器人會重新解壓）
+val downloadVoskModel by tasks.registering {
+    val dir = file("src/main/assets/model-cn")
+    outputs.dir(dir)
+    onlyIf { !file("src/main/assets/model-cn/uuid").exists() }
+    doLast {
+        val zip = layout.buildDirectory.file("tmp/vosk-cn.zip").get().asFile
+        zip.parentFile.mkdirs()
+        URL("https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip").openStream().use { input -> zip.outputStream().use { input.copyTo(it) } }
+        delete(dir)
+        copy {
+            from(zipTree(zip))
+            into(dir)
+            eachFile { relativePath = RelativePath(true, *relativePath.segments.drop(1).toTypedArray()) } // 去掉最外層資料夾
+            includeEmptyDirs = false
+        }
+        file("src/main/assets/model-cn/uuid").writeText("vosk-model-small-cn-0.22")
+    }
+}
+tasks.named("preBuild") { dependsOn(downloadPoseModel, downloadFaceModel, downloadVoskModel) }
