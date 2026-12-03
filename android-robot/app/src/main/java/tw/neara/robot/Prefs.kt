@@ -31,6 +31,7 @@ class Prefs(ctx: Context) {
     var kioskLock: Boolean by bool("kioskLock", false)
     var healthConnect: Boolean by bool("healthConnect", false)  // 串接手錶（Health Connect）
     var healthLastSync: Long by long("healthLastSync", 0L)
+    var real119: Boolean by bool("real119", false)              // 測試模式：預設按「打 119」不會真的撥，正式交給長輩前才打開
     var autoCall: Boolean by bool("autoCall", true)             // 警報時用這支手機的 SIM 卡撥給家人
     var callListJson: String by str("callList", "[]")           // 後端心跳帶來的撥號清單（依監護人順序）
     var fcmToken: String? by str("fcmToken")                    // 視訊來電推播

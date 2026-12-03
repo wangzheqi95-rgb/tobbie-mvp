@@ -268,6 +268,12 @@ class CareController(
 
     /** 警報中的「打 119」（用這支手機的 SIM 卡）。 */
     fun call119() {
+        if (!prefs.real119) { // 測試模式：不撥真的急難專線
+            val line = "測試模式：沒有真的撥打 119（正式使用請到設定打開）"
+            ui.bubble(line); scope.launch { voice.speak("測試模式，沒有真的撥打一一九。") }
+            incident?.let { inc -> inc.say("系統", line, now()); scope.launch { cloud.saveIncident(inc, null, false) } }
+            return
+        }
         val ok = ui.placeCall("119", "119")
         if (ok) alarmSound.stop()
         incident?.let { inc -> inc.say("系統", if (ok) "長輩在機器人上撥打 119" else "撥打 119 失敗（請確認 SIM 卡與電話權限）", now()); scope.launch { cloud.saveIncident(inc, null, false) } }

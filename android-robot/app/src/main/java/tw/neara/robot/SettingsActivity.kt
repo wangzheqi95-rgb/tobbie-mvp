@@ -116,6 +116,25 @@ class SettingsActivity : AppCompatActivity() {
         check("警報時用這支手機的 SIM 卡撥給家人（開擴音）", { prefs.autoCall }, { prefs.autoCall = it })
         hint("撥號順序和電話由家屬 App 的「通知與監護人」設定，每 3 分鐘沒人接手就撥下一位。需要插 SIM 卡並允許「電話」權限。")
 
+        title("緊急電話")
+        col.addView(CheckBox(this).apply {
+            text = "允許真的撥 119（正式交給長輩使用時才打開）"
+            isChecked = prefs.real119
+            setOnCheckedChangeListener { box, on ->
+                if (!on) return@setOnCheckedChangeListener
+                // 打開前再確認一次，避免測試時不小心撥到真的急難專線
+                AlertDialog.Builder(this@SettingsActivity)
+                    .setTitle("確定要允許真的撥 119？")
+                    .setMessage("打開後，警報畫面的「打 119」會真的撥給消防局（沒有 SIM 卡也撥得出去）。\n\n測試、展示期間請保持關閉。")
+                    .setPositiveButton("確定允許", null)
+                    .setNegativeButton("取消") { _, _ -> box.isChecked = false }
+                    .setOnCancelListener { box.isChecked = false }
+                    .show()
+            }
+            col.addView(this); saves += { prefs.real119 = isChecked }
+        })
+        hint("關閉時（預設）是測試模式：按「打 119」只會說「測試模式，沒有真的撥打」，並記在事件報告裡。")
+
         title("專用裝置")
         check("螢幕固定（長者無法跳出 App）", { prefs.kioskLock }, { prefs.kioskLock = it })
         hint("要開機直接進入：系統設定 → 應用程式 → 預設應用程式 → 主畫面，選「Neara 照護機器人」。")

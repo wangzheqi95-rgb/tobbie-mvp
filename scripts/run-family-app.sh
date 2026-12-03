@@ -1,7 +1,11 @@
 #!/bin/bash
 # 在 Mac 的模擬器上建置並打開 Neara 家屬 App。
 #
-# 在 Mac 終端機執行：
+# 用法（Mac 終端機）：
+#   模擬器：bash ~/Projects/neara/scripts/run-family-app.sh
+#   裝到用傳輸線接上的 Android 手機（可以收真的推播）：bash ~/Projects/neara/scripts/run-family-app.sh --phone
+#
+# 第一次在 Mac 終端機執行：
 #   git clone https://github.com/wangzheqi95-rgb/tobbie-mvp.git ~/Projects/neara ; bash ~/Projects/neara/scripts/run-family-app.sh
 #
 # 做的事：
@@ -47,7 +51,29 @@ fi
 node "$REPO_DIR/scripts/family-app-patch.mjs" "$APP_DIR" || die "套用設定失敗"
 flutter pub get || die "下載 Flutter 套件失敗"
 
-# ------------------------------------------------------------------ 3. 模擬器
+# ------------------------------------------------------------------ 3. 裝置
+if [ "${1:-}" = "--phone" ]; then
+  step "3/4 接 Android 手機"
+  DEVICE=""
+  while true; do
+    DEVICE=$(flutter devices --machine 2>/dev/null | node -e '
+      let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+        try { const d = JSON.parse(s).find((x) => !x.emulator && String(x.targetPlatform).startsWith("android")); if (d) process.stdout.write(d.id); } catch {}
+      });')
+    [ -n "$DEVICE" ] && break
+    bold "還沒偵測到 Android 手機。請確認："
+    echo "  1. 手機「設定 → 關於手機」連點「版本號碼」7 次 →「開發人員選項」打開「USB 偵錯」"
+    echo "  2. 用可以傳資料的傳輸線接上 Mac，手機跳出「允許 USB 偵錯嗎？」→ 允許"
+    echo "  （iPhone 實機需要 Apple 開發者帳號才能收推播，這支腳本先不處理）"
+    ask "做好之後按 Enter 再偵測一次（要放棄按 Ctrl+C）…" >/dev/null
+  done
+  ok "手機已連線（$DEVICE）"
+  step "4/4 建置並安裝到手機（第一次約 5–10 分鐘）"
+  echo "裝好後 App 會自動打開；之後拔掉傳輸線，App 照樣留在手機上、可以收推播。"
+  flutter run -d "$DEVICE" || die "建置或安裝失敗"
+  exit 0
+fi
+
 step "3/4 選模擬器"
 HAS_IOS=0; HAS_ANDROID=0
 if command -v xcrun >/dev/null && xcrun simctl list devices available 2>/dev/null | grep -q "iPhone"; then HAS_IOS=1; fi
