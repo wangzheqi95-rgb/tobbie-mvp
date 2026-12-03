@@ -59,5 +59,5 @@ echo "現在可以用這個帳號登入 https://neara-care.web.app"
 if yes_no "要把金鑰檔移到垃圾桶嗎？（建議 y）"; then
   mv "$SA_FILE" "$HOME/.Trash/" && ok "已移到垃圾桶"
 else
-  warn "金鑰檔留在：$SA_FILE（請別上傳或傳給別人）"
+  warn "金鑰檔留在：${SA_FILE}（請別上傳或傳給別人）"
 fi

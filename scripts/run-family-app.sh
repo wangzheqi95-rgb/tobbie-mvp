@@ -67,7 +67,7 @@ if [ "${1:-}" = "--phone" ]; then
     echo "  （iPhone 實機需要 Apple 開發者帳號才能收推播，這支腳本先不處理）"
     ask "做好之後按 Enter 再偵測一次（要放棄按 Ctrl+C）…" >/dev/null
   done
-  ok "手機已連線（$DEVICE）"
+  ok "手機已連線（${DEVICE}）"
   step "4/4 建置並安裝到手機（第一次約 5–10 分鐘）"
   echo "裝好後 App 會自動打開；之後拔掉傳輸線，App 照樣留在手機上、可以收推播。"
   flutter run -d "$DEVICE" || die "建置或安裝失敗"

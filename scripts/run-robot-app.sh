@@ -47,7 +47,7 @@ fi
 [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ] || die "找不到 Java。請安裝 Android Studio（https://developer.android.com/studio），打開一次走完初始設定，再執行這支腳本"
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 ADB="$SDK/platform-tools/adb"
-[ -x "$ADB" ] || die "找不到 Android SDK（$SDK）。請打開 Android Studio 走完初始設定（會下載 SDK），再執行這支腳本"
+[ -x "$ADB" ] || die "找不到 Android SDK（${SDK}）。請打開 Android Studio 走完初始設定（會下載 SDK），再執行這支腳本"
 export ANDROID_HOME="$SDK"
 printf "sdk.dir=%s\n" "$SDK" > "$ROBOT_DIR/local.properties"
 ok "Java：$("$JAVA_HOME/bin/java" -version 2>&1 | head -1)"
@@ -58,7 +58,7 @@ step "2/4 建置工具（Gradle）"
 if [ ! -x "$ROBOT_DIR/gradlew" ]; then
   GRADLE_HOME_DIR="$TOOLS_DIR/gradle-$GRADLE_VER"
   if [ ! -x "$GRADLE_HOME_DIR/bin/gradle" ]; then
-    bold "第一次執行：下載 Gradle $GRADLE_VER（官方網站 services.gradle.org，約 130 MB）…"
+    bold "第一次執行：下載 Gradle ${GRADLE_VER}（官方網站 services.gradle.org，約 130 MB）…"
     mkdir -p "$TOOLS_DIR"
     curl -fL --progress-bar "https://services.gradle.org/distributions/gradle-$GRADLE_VER-bin.zip" -o "$TOOLS_DIR/gradle.zip" || die "下載 Gradle 失敗"
     unzip -q -o "$TOOLS_DIR/gradle.zip" -d "$TOOLS_DIR" || die "解壓縮 Gradle 失敗"
