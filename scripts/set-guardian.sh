@@ -27,8 +27,8 @@ else git clone -q https://github.com/wangzheqi95-rgb/tobbie-mvp.git "$REPO_DIR" 
 EMAIL=$(ask "值班員的 Email（要先在家屬 App 註冊過）：")
 [[ "$EMAIL" == *@* ]] || die "Email 格式不對"
 NAME=$(ask "顯示名稱（例如：值班員小林）：")
-ROLE=guardian
-if yes_no "要設成「管理員」嗎？（一般值班員按 n）"; then ROLE=admin; fi
+ROLE="guardian"
+if yes_no "要設成「管理員」嗎？（一般值班員按 n）"; then ROLE="admin"; fi
 
 # 2. 服務帳戶金鑰
 bold "需要 Firebase 服務帳戶金鑰。即將打開「服務帳戶」頁面：按「產生新的私密金鑰」→「產生金鑰」。"
