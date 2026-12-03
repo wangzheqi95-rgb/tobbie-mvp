@@ -250,3 +250,35 @@ test("視訊通話：響鈴 → 機器人接聽拿到憑證；警報中自動接
   await assert.rejects(H.startVideoCall(d, "stranger", { deviceId: devId }), /沒有權限/);
   await assert.rejects(H.startVideoCall({ ...d, agora: null }, "mei", { deviceId: devId }), /尚未設定視訊/);
 });
+
+test("活動辨識：心跳帶現在的活動、每小時摘要存成一天一份、關心通知 6 小時內只發一次", async () => {
+  const { f, d, devId, auth } = await setup();
+  const now = d.now();
+  await H.route(d, req("POST", "/api/device/heartbeat", { activity: "SITTING" }, auth));
+  assert.equal(f.store.docs.get(`devices/${devId}`).activity, "SITTING");
+  await H.route(d, req("POST", "/api/device/heartbeat", { activity: "DANCING" }, auth));
+  assert.equal(f.store.docs.get(`devices/${devId}`).activity, "SITTING", "不認得的活動不寫");
+
+  const hourStart = now - (now % 3600_000) - 3600_000; // 上一個整點
+  const r = await H.route(d, req("POST", "/api/device/activity", { hours: [
+    { hourStart, minutes: { SITTING: 40, WALKING: 5, ABSENT: 15, HACK: 99 } },
+    { hourStart: hourStart + 123, minutes: { SITTING: 1 } }, // 不是整點 → 忽略
+  ] }, auth));
+  assert.equal(r.days, 1);
+  const local = new Date(hourStart + 8 * 3600_000);
+  const doc = f.store.docs.get(`devices/${devId}/activity/${local.toISOString().slice(0, 10)}`);
+  assert.deepEqual(doc.hours[String(local.getUTCHours())], { SITTING: 40, WALKING: 5, ABSENT: 15 }, "只收認得的活動");
+
+  // 關心通知：一般等級、發給有開「care」的家人（預設開）；小美關掉就不發給她
+  await H.updateMyProfile(d, "mei", { notifyPrefs: { care: false } });
+  const before = f.sent.push.length;
+  const n1 = await H.route(d, req("POST", "/api/device/notice", { kind: "inactive", text: "王阿嬤坐了 2 小時沒動" }, auth));
+  assert.equal(n1.notified, 2);
+  const msg = f.sent.push.at(-1);
+  assert.equal(msg.msg.level, "info");
+  assert.deepEqual(msg.tokens.sort(), ["tok-hua", "tok-ming"]);
+  assert.equal(f.sent.push.length, before + 1);
+  const n2 = await H.route(d, req("POST", "/api/device/notice", { kind: "inactive", text: "again" }, auth));
+  assert.ok(n2.skipped, "6 小時內不重複");
+  await assert.rejects(H.route(d, req("POST", "/api/device/notice", { kind: "spam" }, auth)), /kind/);
+});

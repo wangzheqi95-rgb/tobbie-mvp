@@ -50,6 +50,13 @@ object Lines {
         return listOf("${name}，${hi}呀！今天過得怎麼樣？", "${name}，${hi}～有沒有記得喝水呀？", "${name}，${hi}！今天身體還舒服嗎？").random()
     }
     const val CHAT_NO_REPLY = "好喔，那我先不吵您，有需要再叫我～"
+    // 需要時才關心（ActivityTracker 觸發）
+    fun morning(name: String) = "${name}，早安！今天也要好好的喔。"
+    fun inactive1(name: String, a: Activity) =
+        if (a == Activity.LYING) "${name}，您躺了好一陣子了，還好嗎？" else "${name}，您坐了好一陣子了，還好嗎？要不要起來動一動？"
+    fun inactive2(name: String) = "${name}，聽得到我嗎？還好的話跟我說一聲就好。"
+    const val INACTIVE_OK = "好～那我不吵您，記得起來走走、喝點水喔。"
+    fun night(name: String) = "${name}，睡不著嗎？晚上走路小心腳步，需要的話叫我喔。"
     const val CHAT_BYE = "好～那我們等等再聊，掰掰！"
     val CANNED = listOf("嗯嗯，我有在聽喔。然後呢？", "這樣啊～那您現在感覺怎麼樣？", "真好～還有什麼想跟我分享的嗎？")
 
@@ -107,5 +114,5 @@ fun buttonsFor(s: CareState): Pair<FaceButton, FaceButton> = when (s) {
 /** 平常狀態畫面上的話。 */
 fun idleCaption(name: String, hour: Int): String {
     val hi = when { hour < 5 -> "晚安"; hour < 11 -> "早安"; hour < 18 -> "午安"; else -> "晚安" }
-    return "${name}，${hi}。\n需要我就按「聊天」。"
+    return "${name}，${hi}。"
 }

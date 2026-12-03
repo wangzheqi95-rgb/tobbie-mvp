@@ -88,6 +88,8 @@ class ElderCard extends StatelessWidget {
                     Text(name, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
                     Text(online ? '機器人在線，${ago(data['lastSeen'] as num?)}回報' : '機器人離線 ${ago(data['lastSeen'] as num?)}，請確認電源與網路',
                         style: const TextStyle(fontSize: 14, color: brandMuted)),
+                    if (online && activityLabels[data['activity']] != null)
+                      Text('現在：${activityLabels[data['activity']]}', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: brandTeal)),
                   ])),
                   Container(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                       decoration: BoxDecoration(color: pillBg, borderRadius: BorderRadius.circular(999)),
@@ -114,6 +116,8 @@ class ElderCard extends StatelessWidget {
                   ]);
                 },
               ),
+              const SizedBox(height: 14),
+              ActivityTimeline(deviceRef: ref),
               const SizedBox(height: 14),
               Row(children: [
                 Expanded(child: FilledButton(
@@ -172,5 +176,65 @@ class _EventTile extends StatelessWidget {
         onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => IncidentPage(deviceId: deviceId, incidentId: id))),
       ),
     ));
+  }
+}
+
+/// 機器人回報的活動（對應機器人的 Activity）。
+const activityLabels = {'STANDING': '站著', 'WALKING': '走動', 'SITTING': '坐著', 'LYING': '躺著', 'ABSENT': '不在機器人前'};
+const activityColors = {
+  'WALKING': Color(0xFF1F6F66), 'STANDING': Color(0xFF5FA89E), 'SITTING': Color(0xFFE0B060),
+  'LYING': Color(0xFF8C7BC4), 'ABSENT': Color(0xFFE4E1DA),
+};
+
+/// 今天的活動時間軸：每個小時一格，顏色是那個小時最多的活動；點一下看細節。
+class ActivityTimeline extends StatelessWidget {
+  const ActivityTimeline({super.key, required this.deviceRef});
+  final DocumentReference<Map<String, dynamic>> deviceRef;
+
+  String get _today {
+    final t = DateTime.now().toUtc().add(const Duration(hours: 8)); // 台灣時間
+    return '${t.year.toString().padLeft(4, '0')}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: deviceRef.collection('activity').doc(_today).snapshots(),
+      builder: (context, s) {
+        final hours = (s.data?.data()?['hours'] as Map?) ?? const {};
+        String? top(int h) {
+          final m = hours['$h'] as Map?;
+          if (m == null || m.isEmpty) return null;
+          final e = m.entries.reduce((a, b) => ((a.value as num) >= (b.value as num)) ? a : b);
+          return e.key as String;
+        }
+        int sum(String k) => hours.values.fold<int>(0, (n, m) => n + (((m as Map)[k] as num?)?.toInt() ?? 0));
+        final active = sum('WALKING') + sum('STANDING');
+        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Text('今天的活動', style: TextStyle(fontSize: 13, color: brandMuted)),
+            const Spacer(),
+            if (hours.isNotEmpty) Text('活動 ${active} 分鐘・坐 ${sum('SITTING')} 分・躺 ${sum('LYING')} 分', style: const TextStyle(fontSize: 12, color: brandMuted)),
+          ]),
+          const SizedBox(height: 6),
+          Row(children: [
+            for (var h = 0; h < 24; h++)
+              Expanded(child: Tooltip(
+                message: '$h 點：${top(h) == null ? '沒有資料' : (hours['$h'] as Map).entries.map((e) => '${activityLabels[e.key] ?? e.key} ${e.value} 分').join('、')}',
+                triggerMode: TooltipTriggerMode.tap,
+                child: Container(height: 18, margin: const EdgeInsets.symmetric(horizontal: 0.5),
+                    decoration: BoxDecoration(color: activityColors[top(h)] ?? const Color(0xFFF3F1EC), borderRadius: BorderRadius.circular(3))),
+              )),
+          ]),
+          const SizedBox(height: 4),
+          const Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            Text('0', style: TextStyle(fontSize: 10, color: brandMuted)), Text('6', style: TextStyle(fontSize: 10, color: brandMuted)),
+            Text('12', style: TextStyle(fontSize: 10, color: brandMuted)), Text('18', style: TextStyle(fontSize: 10, color: brandMuted)),
+            Text('24', style: TextStyle(fontSize: 10, color: brandMuted)),
+          ]),
+          if (hours.isEmpty) const Text('機器人每小時整理一次，第一筆會在下個整點後出現。', style: TextStyle(fontSize: 12, color: brandMuted)),
+        ]);
+      },
+    );
   }
 }

@@ -42,6 +42,15 @@
 | POST | `/api/device/calls/{id}/decline`、`/end` | — | `{ok}` |
 | POST | `/api/device/health` | `{hr:[{t, bpm}], stepsToday?}`（手錶，Health Connect） | `{ok, kept}` |
 
+### 活動辨識與主動關心（機器人 → 後端）
+
+- 心跳多帶 `activity`：`ABSENT／STANDING／WALKING／SITTING／LYING`，存在裝置文件 `activity`、`activityAt`（家屬 App 首頁「現在：坐著」）。
+- `POST /api/device/activity`：`{hours:[{hourStart, minutes:{SITTING:40, WALKING:5, …}}]}`，hourStart 必須是整點、3 天內。
+  存在 `devices/{id}/activity/{台灣日期}`，`hours` 以「當天第幾點」為鍵；一小時一次寫入。
+- `POST /api/device/notice`：`{kind:"inactive"|"notSeen", text}` → 一般通知給有開「機器人關心提醒」（notifyPrefs.care，預設開）的家人；同一種 6 小時內只發一次。
+- 機器人什麼時候開口（core/Activity.kt）：早上 5–12 點第一次看到說早安；白天 8–20 點坐或躺 2 小時沒動 → 問兩次，沒回應發 inactive；
+  半夜 23–6 點站著或走動 15 分鐘 → 提醒小心；白天 6 小時沒看到 → 發 notSeen（不說話）。其他時間安靜。
+
 ## 家屬／守護中心 API（需登入）
 
 Workers 版：`POST /api/app/{名稱}`，標頭 `Authorization: Bearer <Firebase 登入憑證 ID token>`，內容就是下表的參數 JSON；

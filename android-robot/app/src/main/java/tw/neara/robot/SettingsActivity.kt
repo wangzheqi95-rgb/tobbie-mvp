@@ -89,14 +89,13 @@ class SettingsActivity : AppCompatActivity() {
         num("轉向時間（毫秒）", { prefs.turnMs }, { prefs.turnMs = it.toIntOrNull() ?: 800 })
         num("跌倒時靠近長者（毫秒，0＝不靠近，上限 3000）", { prefs.approachMs }, { prefs.approachMs = (it.toIntOrNull() ?: 1000).coerceIn(0, 3000) })
         check("左右對調（轉錯方向時勾選）", { prefs.swapLR }, { prefs.swapLR = it })
-        check("使用前鏡頭", { prefs.useFrontCamera }, { prefs.useFrontCamera = it })
+        check("使用前鏡頭（跟表情臉同一面，建議）", { prefs.useFrontCamera }, { prefs.useFrontCamera = it })
 
         title("偵測")
         num("躺平持續幾秒才確認", { prefs.confirmSec }, { prefs.confirmSec = it.toFloatOrNull() ?: 3f })
         check("必須是快速倒下才算跌倒", { prefs.requireFastFall }, { prefs.requireFastFall = it })
 
         title("對話與聲音")
-        num("主動關心間隔（分鐘）", { prefs.chatGapMin }, { prefs.chatGapMin = it.toIntOrNull() ?: 30 })
         num("語速（0.6–1.2）", { prefs.speechRate }, { prefs.speechRate = (it.toFloatOrNull() ?: 0.9f).coerceIn(0.6f, 1.2f) })
         num("音調（0.8–1.5）", { prefs.speechPitch }, { prefs.speechPitch = (it.toFloatOrNull() ?: 1.1f).coerceIn(0.8f, 1.5f) })
         text("Gemini 金鑰（只在沒有雲端後端時使用）", { prefs.geminiKey }, { prefs.geminiKey = it }, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)

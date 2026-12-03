@@ -48,6 +48,11 @@ service cloud.firestore {
         allow read: if isStaff() || isMember(did);
         allow write: if false;
       }
+      // 每小時活動摘要（站／走／坐／躺／不在畫面），由機器人經後端寫入
+      match /activity/{day} {
+        allow read: if isStaff() || isMember(did);
+        allow write: if false;
+      }
     }
 
     // 守護中心跨裝置查詢（collection group）

@@ -133,9 +133,10 @@ class _MyPrefsState extends State<_MyPrefs> {
     'cancelled': '長輩表示沒事、已取消',
     'offline': '機器人離線超過 30 分鐘',
     'daily': '每日平安摘要（晚上 9 點）',
+    'care': '機器人關心提醒（久坐沒回應、很久沒看到長輩）',
     'autoCall': '緊急時機器人自動打電話給我',
   };
-  static const defaults = {'checking': true, 'cancelled': true, 'offline': true, 'daily': false, 'autoCall': true};
+  static const defaults = {'checking': true, 'cancelled': true, 'offline': true, 'daily': false, 'care': true, 'autoCall': true};
 
   Future<void> _set(Map<String, dynamic> patch) async {
     try {

@@ -13,7 +13,12 @@ const OFFLINE_MS = 30 * 60 * 1000;          // 機器人超過 30 分鐘沒心�
 const HR_KEEP_MS = 2 * 3600 * 1000;         // 心率樣本只保留最近 2 小時（給事件報告用）
 const RELATIONS = ["兒子", "女兒", "配偶", "孫子女", "照顧者", "其他"];
 /** 每位家屬的通知偏好預設值（緊急警報不能關）。 */
-const DEFAULT_PREFS = { checking: true, cancelled: true, offline: true, daily: false, autoCall: true };
+// care：機器人主動關心的結果（久坐沒回應、很久沒看到長輩），一般通知，預設開
+const DEFAULT_PREFS = { checking: true, cancelled: true, offline: true, daily: false, autoCall: true, care: true };
+/** 機器人回報的活動種類（對應機器人 core/Activity.kt）。 */
+const ACTIVITIES = ["ABSENT", "STANDING", "WALKING", "SITTING", "LYING"];
+const NOTICE_KINDS = { inactive: "很久沒動", notSeen: "很久沒看到" };
+const NOTICE_GAP_MS = 6 * 3600_000; // 同一種關心通知 6 小時內只發一次
 
 const sha256 = (s) => crypto.createHash("sha256").update(String(s)).digest("hex");
 const newDeviceKey = () => crypto.randomBytes(24).toString("base64url");
@@ -196,7 +201,7 @@ function agoraToken(appId, cert, channel, uid) {
 module.exports = {
   CALL_RING_MS, ROBOT_UID, agoraToken,
   elderProfile,
-  ESCALATE_MS, OFFLINE_MS, RELATIONS, DEFAULT_PREFS, prefsOf, guardianOrder, centerEnabled, escalationStep,
+  ESCALATE_MS, OFFLINE_MS, RELATIONS, DEFAULT_PREFS, ACTIVITIES, NOTICE_KINDS, NOTICE_GAP_MS, prefsOf, guardianOrder, centerEnabled, escalationStep,
   vitalsAround, mergeHeartRate, taipeiDayStart, normalizePhone,
   PAIRING_TTL_MS, RETENTION_DAYS, sha256, newDeviceKey, newPairingCode, newLinkCode,
   parseDeviceAuth, safeEqual, validateIncident, notificationFor, retentionCutoff,

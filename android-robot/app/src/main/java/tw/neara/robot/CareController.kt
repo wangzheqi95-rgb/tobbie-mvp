@@ -9,7 +9,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import tw.neara.core.Activity
+import tw.neara.core.ActivityTracker
 import tw.neara.core.Answer
+import tw.neara.core.CareTrigger
+import tw.neara.core.HourSummary
 import tw.neara.core.CallPlan
 import tw.neara.core.ackLine
 import tw.neara.core.CareState
@@ -45,7 +49,8 @@ interface CareUi {
  * 照護流程總控（提案 4.4 狀態機）：
  * MONITOR →（跌倒）→ NAVIGATE 前往 → CONFIRM 詢問 → 沒事：CANCELLED → COOLDOWN
  *                                                  → 求救／沒回應：ALERT（通知家屬與守護中心）→ 解除 → COOLDOWN
- * 另有 CHAT 主動關心；聊天中偵測到跌倒或聽到緊急詞，立刻中斷聊天改走跌倒流程。
+ * 平常安靜：只有看懂狀況、真的需要時才開口（ActivityTracker：早上第一次見面、白天久坐不動、半夜走動、白天很久沒看到）。
+ * 長輩按「聊天」才聊天；聊天中偵測到跌倒或聽到緊急詞，立刻中斷聊天改走跌倒流程。
  * 跌倒是否成立、要不要警報，一律用規則判斷，不交給 AI。
  */
 class CareController(
@@ -61,6 +66,12 @@ class CareController(
     private val detector = FallDetector()
     private val ring = PoseRing()
     private val alarmSound = AlarmSound()
+    /** 看懂長輩在做什麼、什麼時候需要關心。 */
+    private val tracker = ActivityTracker(startMs = System.currentTimeMillis())
+    /** 還沒上傳成功的每小時活動摘要。 */
+    private val pendingHours = mutableListOf<HourSummary>()
+    /** 現在的活動（給維護面板與心跳）。 */
+    val activity: Activity get() = tracker.activity
 
     var state = CareState.IDLE; private set
     private var cooldownUntil = 0L
@@ -86,8 +97,7 @@ class CareController(
     fun start() {
         detector.cfg = DetectorConfig(confirmSec = prefs.confirmSec.toDouble(), requireFastFall = prefs.requireFastFall)
         setState(CareState.MONITOR)
-        scope.launch { voice.speak("${name}您好，我開始陪您囉！") }
-        scope.launch { heartbeatLoop() }
+        scope.launch { heartbeatLoop() } // 開機不說話：平常安靜，需要時才開口
     }
 
     // ---------------------------------------------------------------- 每一幀
@@ -102,6 +112,8 @@ class CareController(
         frameW = w; frameH = h
         val aspect = w.toDouble() / h
         recordPose(poses, t, aspect)
+        val person = poses.firstOrNull { measure(it, aspect, 0.3f) != null }
+        tracker.update(person, aspect, t).forEach { onTrigger(it) }
         val armed = state in setOf(CareState.MONITOR, CareState.SUSPECT, CareState.CHAT) && t > cooldownUntil
         when (val o = detector.update(poses, t, aspect, armed)) {
             is Observation.Fall -> fall(o.px, o.reason)
@@ -109,13 +121,7 @@ class CareController(
             is Observation.VanishWaiting -> ui.info("人往下掉後消失，等待中 %.1f / %.0f 秒".format(o.gone, o.need))
             is Observation.LyingSlow -> ui.info("躺平，但不是快速倒下")
             is Observation.Leaning -> { backToMonitor(); ui.info("傾斜中（軀幹 %.0f°）".format(o.deg)) }
-            is Observation.Upright -> {
-                backToMonitor(); ui.info("直立（軀幹 %.0f°，%d 人）".format(o.deg, o.persons))
-                val gap = prefs.chatGapMin * 60_000L
-                if (state == CareState.MONITOR && t > cooldownUntil && (lastChatAt == 0L || t - lastChatAt >= gap)) {
-                    startChat(if (lastChatAt == 0L) "啟動後第一次看到人" else "超過 ${prefs.chatGapMin} 分鐘沒聊天")
-                }
-            }
+            is Observation.Upright -> { backToMonitor(); ui.info("${tracker.activity.label}（軀幹 %.0f°，%d 人）".format(o.deg, o.persons)) }
             Observation.NoPerson -> if (state == CareState.MONITOR) ui.info("畫面中沒有偵測到人")
         }
     }
@@ -219,9 +225,9 @@ class CareController(
         callList = if (prefs.autoCall) cloud.callList() else emptyList()
         callPlan = CallPlan(callList.size)
         callTick(inc)
-        // 警報期間每 60 秒安撫一次，直到有人解除
+        // 警報期間每 5 分鐘安撫一次（家人接手時另外說一次），直到有人解除
         while (state == CareState.ALERT && scope.isActive) {
-            delay(60_000)
+            delay(300_000)
             if (state == CareState.ALERT) voice.speak(ackedBy?.let { "${name}，${it}正在處理，我會一直陪著您。" } ?: "${name}，我還在這裡陪您，家人很快就來了。")
         }
     }
@@ -306,7 +312,50 @@ class CareController(
         scope.launch { delay(20_000); if (state == CareState.COOLDOWN) setState(CareState.MONITOR) }
     }
 
-    // ---------------------------------------------------------------- 主動關心聊天
+    // ---------------------------------------------------------------- 看懂狀況，需要時才關心
+    private fun onTrigger(tr: CareTrigger) {
+        val quiet = state != CareState.MONITOR || inCall || now() < cooldownUntil
+        when (tr) {
+            // 不用開口的：照樣通知家人
+            is CareTrigger.NotSeenLong -> {
+                val line = "今天已經 ${tr.hours} 小時沒在機器人前看到${prefs.elderName.ifBlank { "長輩" }}了，方便的話打個電話關心一下。"
+                ui.log("很久沒看到人 → 通知家人"); scope.launch { cloud.notice("notSeen", line) }
+            }
+            is CareTrigger.MorningGreeting -> if (!quiet) {
+                val line = Lines.morning(name); ui.log("早上第一次見面"); scope.launch { ui.bubble(line); voice.speak(line); delay(8000); if (state == CareState.MONITOR) ui.bubble(null) }
+            }
+            is CareTrigger.NightWandering -> if (!quiet) {
+                val line = Lines.night(name); ui.log("半夜走動 ${tr.minutes} 分鐘"); scope.launch { ui.bubble(line); voice.speak(line); delay(10_000); if (state == CareState.MONITOR) ui.bubble(null) }
+            }
+            is CareTrigger.InactiveTooLong -> if (!quiet) careCheck(tr) else tracker.markAttended(now())
+        }
+    }
+
+    /** 白天很久沒動：輕聲問兩次；沒事就不吵、求救就走跌倒流程、兩次都沒回應就一般通知家人。 */
+    private fun careCheck(tr: CareTrigger.InactiveTooLong) {
+        chatJob = scope.launch {
+            setState(CareState.CHAT)
+            ui.log("${tr.activity.label}超過 ${tr.minutes} 分鐘沒動 → 關心一下")
+            var answered = false
+            for ((i, p) in listOf(Lines.inactive1(name, tr.activity), Lines.inactive2(name)).withIndex()) {
+                ui.bubble(p); voice.speak(p)
+                val heard = voice.listen(8, earlyStop = true)
+                if (heard.text.isNotBlank()) { lastTalkAt = now(); ui.log("$name：${heard.text}") }
+                if (heard.answer == Answer.HELP || Replies.isEmergency(heard.text)) { endChat(); fall(detector.lastPx, FallReason.CHAT); return@launch }
+                if (heard.text.isNotBlank()) { answered = true; break }
+                if (i == 0) ui.info("沒聽到回應，再問一次…")
+            }
+            if (answered) { ui.bubble(Lines.INACTIVE_OK); voice.speak(Lines.INACTIVE_OK) }
+            else {
+                val line = "${prefs.elderName.ifBlank { "長輩" }}已經${tr.activity.label}超過 ${tr.minutes / 60} 小時沒動，機器人問了兩次都沒有回應，請打電話關心一下。"
+                ui.log("兩次都沒回應 → 一般通知家人"); cloud.notice("inactive", line)
+            }
+            tracker.markAttended(now())
+            endChat()
+        }
+    }
+
+    // ---------------------------------------------------------------- 長輩按「聊天」
     /** 視訊通話中（不主動聊天，避免跟通話搶麥克風；跌倒偵測照常）。 */
     @Volatile var inCall = false
 
@@ -348,7 +397,11 @@ class CareController(
         var lastFull = 0L
         var lastHealth = 0L
         while (scope.isActive) {
-            val beat = cloud.heartbeat(state.name, chassis.name, health.status, lastTalkAt)
+            val beat = cloud.heartbeat(state.name, chassis.name, health.status, lastTalkAt, tracker.activity.name)
+            // 每小時的活動摘要：上傳失敗就留著下次再傳（最多留 2 天）
+            pendingHours += tracker.drainHours()
+            if (pendingHours.isNotEmpty() && cloud.postActivity(pendingHours)) pendingHours.clear()
+            while (pendingHours.size > 48) pendingHours.removeAt(0)
             beat.paired?.let { ui.paired(it) }
             beat.incoming?.let { CallBus.post(it) } // 推播沒送到時的備援
             val inc = incident

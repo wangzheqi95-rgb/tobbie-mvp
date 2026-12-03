@@ -83,6 +83,8 @@ async function heartbeat(deps, dev, body) {
     lastSeen: deps.now(), offlineNotified: false, state: String(body.state || "").slice(0, 20),
     chassis: String(body.chassis || "").slice(0, 40), appVersion: String(body.appVersion || "").slice(0, 20),
   };
+  // 長輩現在在做什麼（家屬 App 首頁「現在：坐著」）
+  if (C.ACTIVITIES.includes(body.activity)) { patch.activity = body.activity; patch.activityAt = deps.now(); }
   // 長輩上次跟機器人說話的時間（家屬 App 首頁「上次聊天」）
   if (Number.isFinite(body.lastTalkAt) && body.lastTalkAt <= deps.now() + 60000) patch.lastTalkAt = body.lastTalkAt;
   // 機器人的推播 token（視訊來電響鈴用）
@@ -105,6 +107,45 @@ async function heartbeat(deps, dev, body) {
     resolvedIncidents: resolved.docs.map((d) => d.id),
     ackedIncidents: acked.docs.map((d) => ({ id: d.id, by: d.data().ackByName || "家人" })),
   };
+}
+
+/**
+ * 機器人上傳每小時活動摘要。存在 devices/{id}/activity/{台灣日期 yyyy-mm-dd}，
+ * hours 以「當天第幾點」為鍵：{ "9": { SITTING: 30, ABSENT: 30 } }。一天一份文件，每小時一次寫入（免費額度夠用）。
+ */
+async function postActivity(deps, dev, body) {
+  const hours = Array.isArray(body.hours) ? body.hours.slice(0, 48) : [];
+  const byDay = {};
+  for (const h of hours) {
+    const start = Number(h && h.hourStart);
+    if (!Number.isFinite(start) || start % 3600_000 !== 0 || start > deps.now() || start < deps.now() - 3 * 86_400_000) continue;
+    const minutes = {};
+    for (const [k, v] of Object.entries((h && h.minutes) || {})) {
+      const n = Math.round(Number(v));
+      if (C.ACTIVITIES.includes(k) && n > 0 && n <= 60) minutes[k] = n;
+    }
+    const local = new Date(start + 8 * 3600_000); // 台灣時間
+    const day = local.toISOString().slice(0, 10);
+    (byDay[day] = byDay[day] || {})[String(local.getUTCHours())] = minutes;
+  }
+  for (const [day, hrs] of Object.entries(byDay)) {
+    await dev.ref.collection("activity").doc(day).set({ day, hours: hrs, updatedAt: deps.now() }, { merge: true });
+  }
+  return { ok: true, days: Object.keys(byDay).length };
+}
+
+/** 機器人主動關心的結果（久坐沒回應、很久沒看到）→ 一般通知家人；同一種 6 小時內只發一次。 */
+async function postNotice(deps, dev, body) {
+  const kind = String(body.kind || "");
+  if (!C.NOTICE_KINDS[kind]) throw new HttpError(400, "kind 不合法");
+  const last = ((dev.data.noticeAt || {})[kind]) || 0;
+  if (deps.now() - last < C.NOTICE_GAP_MS) return { ok: true, skipped: "6 小時內已通知過" };
+  const d = dev.data;
+  const to = await usersWithPref(deps, C.guardianOrder(d), "care");
+  const text = String(body.text || "").slice(0, 200) || `${d.elderName || "長輩"}：${C.NOTICE_KINDS[kind]}`;
+  const r = await notifyUsers(deps, to, { level: "info", title: `機器人關心：${d.elderName || "長輩"}${C.NOTICE_KINDS[kind]}`, body: text }, { deviceId: dev.id, kind });
+  await dev.ref.update({ noticeAt: { ...(d.noticeAt || {}), [kind]: deps.now() } });
+  return { ok: true, notified: r.users };
 }
 
 /** 機器人上傳 Health Connect 讀到的手錶資料（心率樣本、今天步數）。 */
@@ -182,6 +223,8 @@ async function route(deps, req) {
   if (method === "PATCH" && m) return patchIncident(deps, dev, m[1], body);
   if (method === "POST" && path === "/api/device/chat") return chat(deps, dev, body);
   if (method === "POST" && path === "/api/device/health") return postHealth(deps, dev, body);
+  if (method === "POST" && path === "/api/device/activity") return postActivity(deps, dev, body);
+  if (method === "POST" && path === "/api/device/notice") return postNotice(deps, dev, body);
   const cm = /^\/api\/device\/calls\/([A-Za-z0-9_-]{6,80})\/(answer|decline|end)$/.exec(path);
   if (method === "POST" && cm) return robotCall(deps, dev, cm[1], cm[2]);
   throw new HttpError(404, "沒有這個路徑");

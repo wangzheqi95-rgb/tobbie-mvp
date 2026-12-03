@@ -28,6 +28,93 @@ private fun feed(d: FallDetector, frames: List<Pair<Long, List<Pose>>>, armed: B
 }
 private fun seq(fromMs: Long, toMs: Long, ps: List<Pose>) = (fromMs until toMs step 100).map { it to ps }
 
+/** 有膝蓋的全身骨架：kneeDy＝膝蓋在髖部下方多遠（站著長、坐著短）；dx＝整個人水平位移。 */
+private fun body(kneeDy: Float, dx: Float = 0f, lying: Boolean = false): Pose {
+    if (lying) return LIE
+    val lm = MutableList(33) { Landmark(0.5f + dx, 0.5f, 0.9f) }
+    lm[11] = Landmark(0.47f + dx, 0.30f, 0.9f); lm[12] = Landmark(0.53f + dx, 0.30f, 0.9f)
+    lm[23] = Landmark(0.48f + dx, 0.60f, 0.9f); lm[24] = Landmark(0.52f + dx, 0.60f, 0.9f)
+    lm[25] = Landmark(0.48f + dx, 0.60f + kneeDy, 0.9f); lm[26] = Landmark(0.52f + dx, 0.60f + kneeDy, 0.9f)
+    return lm
+}
+private val STANDING_BODY = body(0.25f)
+private val SITTING_BODY = body(0.05f)
+/** 台灣時間某天 hh:mm 的毫秒（2026-12-03）。 */
+private fun tw(hh: Int, mm: Int = 0) = java.time.LocalDateTime.of(2026, 12, 3, 0, 0).toEpochSecond(java.time.ZoneOffset.ofHours(8)) * 1000 + (hh * 60 + mm) * 60_000L
+
+private fun activityTests() {
+    check("姿勢：站著", postureOf(STANDING_BODY, ASPECT) == Activity.STANDING)
+    check("姿勢：坐著（大腿看起來短）", postureOf(SITTING_BODY, ASPECT) == Activity.SITTING)
+    check("姿勢：躺著", postureOf(LIE, ASPECT) == Activity.LYING)
+
+    // 狀態要持續 3 秒才換
+    run {
+        val t0 = tw(9); val tr = ActivityTracker(startMs = t0)
+        tr.update(STANDING_BODY, ASPECT, t0); tr.update(STANDING_BODY, ASPECT, t0 + 1000)
+        check("剛看到 1 秒還不換狀態", tr.activity == Activity.ABSENT)
+        for (i in 2..4) tr.update(STANDING_BODY, ASPECT, t0 + i * 1000L)
+        check("持續 3 秒以上 → 站著", tr.activity == Activity.STANDING)
+    }
+    // 走動：髖部 2 秒內移動夠遠
+    run {
+        val t0 = tw(10); val tr = ActivityTracker(startMs = t0)
+        for (i in 0..60) tr.update(body(0.25f, dx = (i % 20) * 0.02f - 0.2f), ASPECT, t0 + i * 200L)
+        check("持續移動 → 走動", tr.activity == Activity.WALKING, "${tr.activity}")
+    }
+    // 白天坐著 2 小時不動 → 問一次；動了之後重新計時
+    run {
+        val t0 = tw(9); val tr = ActivityTracker(startMs = t0)
+        val got = mutableListOf<CareTrigger>()
+        var t = t0
+        while (t < t0 + 2 * 3600_000L + 60_000) { got += tr.update(SITTING_BODY, ASPECT, t); t += 1000 }
+        val inactive = got.filterIsInstance<CareTrigger.InactiveTooLong>()
+        check("白天坐著不動 2 小時 → 關心一次", inactive.size == 1 && inactive[0].minutes >= 120, "$inactive")
+        check("當天第一次看到 → 打招呼一次", got.count { it == CareTrigger.MorningGreeting } == 1)
+        tr.update(body(0.05f, dx = 0.1f), ASPECT, t) // 動了
+        val again = mutableListOf<CareTrigger>()
+        val t1 = t
+        while (t < t1 + 3600_000L) { again += tr.update(body(0.05f, dx = 0.1f), ASPECT, t); t += 1000 }
+        check("動過之後 1 小時內不會再問", again.none { it is CareTrigger.InactiveTooLong })
+    }
+    // 晚上（20 點後）坐著不動不算「白天不動」
+    run {
+        val t0 = tw(21); val tr = ActivityTracker(startMs = t0)
+        val got = mutableListOf<CareTrigger>()
+        var t = t0
+        while (t < t0 + 2 * 3600_000L + 60_000) { got += tr.update(SITTING_BODY, ASPECT, t); t += 1000 }
+        check("晚上久坐不打擾", got.none { it is CareTrigger.InactiveTooLong })
+    }
+    // 半夜走動 15 分鐘 → 提醒一次
+    run {
+        val t0 = tw(23, 30); val tr = ActivityTracker(startMs = t0)
+        val got = mutableListOf<CareTrigger>()
+        for (i in 0 until 20 * 60) got += tr.update(STANDING_BODY, ASPECT, t0 + i * 1000L)
+        val nw = got.filterIsInstance<CareTrigger.NightWandering>()
+        check("半夜站著 15 分鐘以上 → 提醒一次", nw.size == 1, "$nw")
+        check("半夜不說早安（5 點前）", got.none { it == CareTrigger.MorningGreeting })
+    }
+    // 白天 6 小時沒看到人 → 通知一次
+    run {
+        val t0 = tw(8); val tr = ActivityTracker(startMs = t0)
+        val got = mutableListOf<CareTrigger>()
+        var t = t0
+        while (t < t0 + 7 * 3600_000L) { got += tr.update(null, ASPECT, t); t += 5000 }
+        check("白天 6 小時沒看到 → 通知一次", got.count { it is CareTrigger.NotSeenLong } == 1)
+    }
+    // 每小時摘要
+    run {
+        val t0 = tw(9, 0); val tr = ActivityTracker(startMs = t0)
+        var t = t0
+        while (t < t0 + 30 * 60_000L) { tr.update(SITTING_BODY, ASPECT, t); t += 1000 }
+        while (t < t0 + 60 * 60_000L + 5000) { tr.update(null, ASPECT, t); t += 1000 }
+        val hs = tr.drainHours()
+        val h = hs.firstOrNull()
+        check("每小時摘要：坐約 30 分、不在約 30 分", hs.size == 1 && h!!.hourStart == t0 &&
+            (h.minutes[Activity.SITTING] ?: 0) in 29..31 && (h.minutes[Activity.ABSENT] ?: 0) in 29..31, "$hs")
+        check("摘要拿走後就清空", tr.drainHours().isEmpty())
+    }
+}
+
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "miio-encode") return miioEncode(args)
     if (args.firstOrNull() == "miio-decode") return miioDecode(args)
@@ -136,6 +223,7 @@ fun main(args: Array<String>) {
         check("每個狀態都有表情與按鈕", CareState.values().all { moodFor(it).name.isNotEmpty() && buttonsFor(it).first != buttonsFor(it).second })
     }
 
+    activityTests()
     println(if (failures == 0) "ALL PASS" else "$failures FAILED")
     if (failures > 0) kotlin.system.exitProcess(1)
 }

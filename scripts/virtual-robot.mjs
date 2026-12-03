@@ -53,7 +53,7 @@ const announced = new Set();
 async function beat() {
   if (Date.now() < offlineUntil) return;
   try {
-    const r = await api("POST", "/api/device/heartbeat", { state: openIncidents.size ? "ALERT" : "MONITOR", chassis: "virtual", appVersion: "virtual-1", lastTalkAt: Date.now() - 20 * 60_000 });
+    const r = await api("POST", "/api/device/heartbeat", { state: openIncidents.size ? "ALERT" : "MONITOR", chassis: "virtual", appVersion: "virtual-1", lastTalkAt: Date.now() - 20 * 60_000, activity: "SITTING" });
     lastBeat = Date.now();
     if (paired !== r.paired) {
       paired = r.paired;
@@ -85,6 +85,20 @@ async function postHealth() {
   const now = Date.now();
   const hr = Array.from({ length: 12 }, (_, i) => ({ t: now - (11 - i) * 5 * 60_000, bpm: 68 + Math.round(Math.sin(i) * 6) }));
   await api("POST", "/api/device/health", { hr, stepsToday: 2300 + Math.round(Math.random() * 800) }).catch((e) => log(c.r(`手錶資料上傳失敗：${e.message}`)));
+}
+
+/** 假的「今天的活動」：從早上 6 點到上一個整點，每小時一筆（家屬 App 首頁的時間軸）。 */
+async function postActivity() {
+  const H = 3600_000, now = Date.now();
+  const twMidnight = now - ((now + 8 * H) % (24 * H));
+  const hours = [];
+  for (let t = twMidnight + 6 * H; t + H <= now; t += H) {
+    const h = Math.round((t - twMidnight) / H);
+    const m = h < 8 ? { LYING: 40, SITTING: 10, WALKING: 10 } : h === 12 || h === 18 ? { SITTING: 35, WALKING: 15, STANDING: 10 }
+      : h >= 14 && h <= 15 ? { ABSENT: 50, WALKING: 10 } : { SITTING: 45, WALKING: 8, STANDING: 7 };
+    hours.push({ hourStart: t, minutes: m });
+  }
+  if (hours.length) await api("POST", "/api/device/activity", { hours }).catch((e) => log(c.r(`活動摘要上傳失敗：${e.message}`)));
 }
 
 // ---------------------------------------------------------------- 假骨架（MediaPipe 33 點，座標 0~1）
@@ -187,7 +201,9 @@ async function main() {
     console.log("  在家屬 App：新手引導第 2 步，或首頁右下「新增長輩」→ 輸入這 6 位數\n");
   }
   await postHealth();
+  await postActivity();
   setInterval(beat, 30_000);
+  setInterval(postActivity, 60 * 60_000);
   setInterval(postHealth, 10 * 60_000);
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });

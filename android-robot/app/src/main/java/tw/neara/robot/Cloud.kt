@@ -59,10 +59,11 @@ class Cloud(private val prefs: Prefs, private val filesDir: File) {
     }.getOrDefault(emptyList())
 
     /** 心跳：回報狀態，順便拿家屬在 App 改的設定（稱呼、長者資料、撥號清單）。 */
-    suspend fun heartbeat(state: String, chassis: String, healthStatus: String, lastTalkAt: Long): Beat = withContext(Dispatchers.IO) {
+    suspend fun heartbeat(state: String, chassis: String, healthStatus: String, lastTalkAt: Long, activity: String = ""): Beat = withContext(Dispatchers.IO) {
         if (!enabled || prefs.deviceKey == null) return@withContext Beat()
         runCatching {
             val body = JSONObject().put("state", state).put("chassis", chassis).put("appVersion", BuildConfig.VERSION_NAME)
+            if (activity.isNotEmpty()) body.put("activity", activity) // 長輩現在在做什麼（家屬 App 首頁顯示）
                 .put("integrations", JSONObject().put("healthConnect", healthStatus))
             if (lastTalkAt > 0) body.put("lastTalkAt", lastTalkAt)
             prefs.fcmToken?.let { body.put("fcmToken", it) } // 視訊來電用的推播 token
@@ -87,6 +88,26 @@ class Cloud(private val prefs: Prefs, private val filesDir: File) {
     suspend fun callAction(callId: String, action: String): JSONObject? = withContext(Dispatchers.IO) {
         if (!enabled || prefs.deviceKey == null) return@withContext null
         runCatching { req("POST", "/api/device/calls/$callId/$action", "{}") }.onFailure { lastError = it.message }.getOrNull()
+    }
+
+    /** 上傳每小時活動摘要（站／走／坐／躺／不在畫面各幾分鐘）。成功才回 true，失敗呼叫端保留下次再傳。 */
+    suspend fun postActivity(hours: List<tw.neara.core.HourSummary>): Boolean = withContext(Dispatchers.IO) {
+        if (!enabled || prefs.deviceKey == null || hours.isEmpty()) return@withContext hours.isEmpty()
+        runCatching {
+            val a = JSONArray()
+            hours.takeLast(48).forEach { h ->
+                val m = JSONObject(); h.minutes.forEach { (k, v) -> m.put(k.name, v) }
+                a.put(JSONObject().put("hourStart", h.hourStart).put("minutes", m))
+            }
+            req("POST", "/api/device/activity", JSONObject().put("hours", a).toString())
+        }.onFailure { lastError = it.message }.isSuccess
+    }
+
+    /** 主動關心的結果要讓家人知道（一般通知，不是緊急）：inactive＝久坐沒回應、notSeen＝很久沒看到。 */
+    suspend fun notice(kind: String, text: String): Boolean = withContext(Dispatchers.IO) {
+        if (!enabled || prefs.deviceKey == null) return@withContext false
+        runCatching { req("POST", "/api/device/notice", JSONObject().put("kind", kind).put("text", text).toString()) }
+            .onFailure { lastError = it.message }.isSuccess
     }
 
     /** 上傳手錶資料（心率樣本、今天步數）。 */
