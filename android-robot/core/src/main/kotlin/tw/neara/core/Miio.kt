@@ -172,34 +172,69 @@ class MiioClient(
  * 石頭 S6 的指令集（對照 python-miio RoborockVacuum）。
  * 安全限制：遙控速度上限 0.15 m/s、單次動作最長 3 秒，避免撞到倒地的長者。
  */
-class RoborockS6(private val client: MiioClient) {
+class RoborockS6(private val send: (String, String) -> String, private val clock: () -> Long = System::currentTimeMillis) {
+    constructor(client: MiioClient) : this({ m, p -> client.send(m, p) })
+
     private var seq = 0
+    /** 遙控模式開著嗎。S6 每次進入、離開遙控都會用語音報一次，所以跟著人走時不要每個動作都進出一次。 */
+    private var rcOpen = false
+    private var lastRcAt = 0L
 
-    fun status(): String = client.send("get_status")
-    fun pause() { client.send("app_pause") }
-    fun dock() { client.send("app_charge") }
-    fun findMe() { client.send("find_me", "[\"\"]") }
+    fun status(): String = send("get_status", "[]")
+    @Synchronized fun pause() { endRc(); send("app_pause", "[]") }
+    @Synchronized fun dock() { endRc(); send("app_charge", "[]") }
+    fun findMe() { send("find_me", "[\"\"]") }
 
-    /** 遙控一個動作：rotationDegPerSec 正值左轉、負值右轉；velocity 正值前進。 */
+    /**
+     * 遙控一個動作：rotationDegPerSec 正值左轉、負值右轉；velocity 正值前進。
+     * 遙控模式開著就直接動，沒開才先進入（S6 只報一次「開始遙控」）；閒置一陣子由 endRcIfIdle 關掉。
+     */
+    @Synchronized
     fun remoteMove(rotationDegPerSec: Double, velocity: Double, durationMs: Int) {
         val v = velocity.coerceIn(-MAX_VELOCITY, MAX_VELOCITY)
         val ms = durationMs.coerceIn(100, MAX_DURATION_MS)
         val omega = Math.round(Math.toRadians(rotationDegPerSec.coerceIn(-180.0, 180.0)) * 10) / 10.0
-        client.send("app_rc_start")
-        seq = 0
+        val move = { seq += 1; send("app_rc_move", """[{"omega":$omega,"velocity":$v,"duration":$ms,"seqnum":$seq}]""") }
+        if (!rcOpen) startRc()
         try {
-            Thread.sleep(300)
-            seq += 1
-            client.send("app_rc_move", """[{"omega":$omega,"velocity":$v,"duration":$ms,"seqnum":$seq}]""")
-            Thread.sleep(ms + 200L)
-        } finally {
-            client.send("app_rc_end")
+            move()
+        } catch (e: MiioException) {
+            // S6 可能自己離開了遙控模式（例如被米家 App 或按鍵打斷）：重新進入再試一次
+            rcOpen = false
+            startRc()
+            move()
         }
+        Thread.sleep(ms + 200L)
+        lastRcAt = clock()
+    }
+
+    private fun startRc() {
+        send("app_rc_start", "[]")
+        seq = 0
+        rcOpen = true
+        Thread.sleep(300)
+    }
+
+    /** 最後一個動作之後閒置超過 idleMs 就離開遙控模式（S6 再報一次「結束」）。回傳有沒有關。 */
+    @Synchronized
+    fun endRcIfIdle(idleMs: Long = IDLE_END_MS): Boolean {
+        if (!rcOpen || clock() - lastRcAt < idleMs) return false
+        endRc()
+        return true
+    }
+
+    @Synchronized
+    fun endRc() {
+        if (!rcOpen) return
+        rcOpen = false
+        runCatching { send("app_rc_end", "[]") }
     }
 
     companion object {
         const val MAX_VELOCITY = 0.15
         const val MAX_DURATION_MS = 3000
         const val TURN_DEG_PER_SEC = 60.0
+        /** 跟著人走時，停下來超過 20 秒才離開遙控模式。 */
+        const val IDLE_END_MS = 20_000L
     }
 }

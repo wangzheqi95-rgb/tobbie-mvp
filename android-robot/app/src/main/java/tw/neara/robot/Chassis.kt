@@ -63,6 +63,11 @@ class S6Chassis(ip: String, tokenHex: String) : Chassis {
     private val lock = Mutex()
 
     private suspend fun <T> io(block: () -> T): T = lock.withLock { withContext(Dispatchers.IO) { block() } }
+    /** 跟著人走停下來 20 秒後，離開遙控模式（S6 每次進出遙控都會用語音報，不能每個動作都進出）。 */
+    private val idleTimer = java.util.Timer("s6-rc-idle", true).apply {
+        schedule(object : java.util.TimerTask() { override fun run() { runCatching { s6.endRcIfIdle() } } }, 5_000L, 5_000L)
+    }
+    override fun close() { idleTimer.cancel(); runCatching { Thread { runCatching { s6.endRc() } }.start() } }
 
     override suspend fun connect() { io { s6.status() } }
     override suspend fun turn(dir: Char, ms: Int) {

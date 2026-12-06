@@ -289,6 +289,7 @@ fun main(args: Array<String>) {
     followTests()
     faceTests()
     assistantTests()
+    s6SessionTests()
     println(if (failures == 0) "ALL PASS" else "$failures FAILED")
     if (failures > 0) kotlin.system.exitProcess(1)
 }
@@ -359,4 +360,30 @@ private fun assistantTests() {
     check("來電台詞：家人", Phones.ringLine("阿嬤", cs[0], "0922333444") == "阿嬤，小美打電話來了，要接嗎？")
     check("來電台詞：陌生", Phones.ringLine("阿嬤", null, "0911000111").contains("小心詐騙"))
     check("來電台詞：沒號碼", Phones.ringLine("阿嬤", null, null).contains("看不到號碼"))
+}
+
+// ---- S6 遙控模式：跟著人走時不要每個動作都進出（S6 每次進出都會用語音報）
+private fun s6SessionTests() {
+    val log = mutableListOf<String>()
+    var now = 0L
+    var failNextMove = false
+    val s6 = RoborockS6({ m, _ ->
+        if (m == "app_rc_move" && failNextMove) { failNextMove = false; throw MiioException("不在遙控模式") }
+        log += m; "{}"
+    }, { now })
+    s6.remoteMove(60.0, 0.0, 100); now += 4_000
+    s6.remoteMove(-60.0, 0.0, 100); now += 4_000
+    s6.remoteMove(0.0, 0.1, 100)
+    check("遙控：連續三個動作只進入遙控一次", log.count { it == "app_rc_start" } == 1 && log.count { it == "app_rc_move" } == 3 && "app_rc_end" !in log, log.toString())
+    now += 10_000
+    check("遙控：閒置 10 秒還不離開", !s6.endRcIfIdle() && "app_rc_end" !in log)
+    now += 15_000
+    check("遙控：閒置 20 秒以上才離開", s6.endRcIfIdle() && log.count { it == "app_rc_end" } == 1)
+    s6.remoteMove(60.0, 0.0, 100)
+    check("遙控：之後再動會重新進入", log.count { it == "app_rc_start" } == 2)
+    failNextMove = true
+    s6.remoteMove(60.0, 0.0, 100)
+    check("遙控：S6 自己離開遙控時重新進入再試", log.count { it == "app_rc_start" } == 3 && log.last() == "app_rc_move")
+    s6.pause()
+    check("遙控：暫停前先離開遙控", log.takeLast(2) == listOf("app_rc_end", "app_pause"))
 }
