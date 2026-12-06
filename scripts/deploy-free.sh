@@ -144,9 +144,14 @@ put_secret CWA_KEY             "天氣（選用）。中央氣象署氣象資料
 # ------------------------------------------------------------------ 5. 檢查
 step "5/5 檢查"
 HEALTH=""
-for _ in 1 2 3 4 5 6; do
+# 剛存的金鑰要幾秒到幾十秒才會生效：等到「Cloudflare 上有的金鑰」在檢查結果裡都是已設定，最多等 2 分鐘
+SET_NOW=$(npx wrangler secret list 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).map(x=>x.name).join(" "))}catch{}})' || true)
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
   HEALTH=$(curl -s -m 15 "$WORKER_URL/health?deep=1" || true)
-  echo "$HEALTH" | grep -q '"firestore":"ok"' && break
+  READY=1
+  echo "$HEALTH" | grep -q '"firestore":"ok"' || READY=0
+  for k in $SET_NOW; do echo "$HEALTH" | grep -q "\"$k\":true" || READY=0; done
+  [ "$READY" = "1" ] && break
   sleep 10
 done
 if echo "$HEALTH" | grep -q '"firestore":"ok"'; then ok "後端活著，也連得上資料庫：$WORKER_URL"; else warn "後端檢查沒過，回應：$HEALTH"; fi
