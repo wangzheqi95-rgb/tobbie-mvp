@@ -124,6 +124,8 @@ exports.bindDevice = callable(H.bindDevice);
 exports.resolveIncident = callable(H.resolveIncident);
 exports.updateDeviceConfig = callable(H.updateDeviceConfig);
 exports.updateReminders = callable(H.updateReminders);         // 家屬 App 新增／刪除提醒
+exports.getAiRules = callable((d, uid) => H.getAiRules(d, uid)); // 守護中心「AI 規則」頁
+exports.updateAiRules = callable(H.updateAiRules);
 exports.createLineLinkCode = callable((d, uid) => H.createLineLinkCode(d, uid));
 exports.createInviteCode = callable(H.createInviteCode);   // 邀請其他家人
 exports.updateGuardians = callable(H.updateGuardians);     // 通知順序、稱謂、移除

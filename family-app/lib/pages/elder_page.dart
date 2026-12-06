@@ -23,6 +23,7 @@ class _ElderPageState extends State<ElderPage> {
   bool _face = false; // 人臉辨識同意（立刻生效，不用按儲存）
   bool _chatLog = false; // 對話紀錄同意（立刻生效，不用按儲存）
   final _robotName = TextEditingController();
+  final _aiNotes = TextEditingController(); // 跟長輩聊天要注意的事（加進 AI 規則，只影響這位長輩）
   String _city = '臺北市';
   static const cities = ['臺北市', '新北市', '基隆市', '桃園市', '新竹市', '新竹縣', '苗栗縣', '臺中市', '彰化縣', '南投縣', '雲林縣',
     '嘉義市', '嘉義縣', '臺南市', '高雄市', '屏東縣', '宜蘭縣', '花蓮縣', '臺東縣', '澎湖縣', '金門縣', '連江縣'];
@@ -37,6 +38,7 @@ class _ElderPageState extends State<ElderPage> {
       _face = (d['faceRecognition'] as Map?)?['enabled'] == true;
       _chatLog = (d['chatLog'] as Map?)?['enabled'] == true;
       _robotName.text = d['robotName'] ?? '小安';
+      _aiNotes.text = d['aiNotes'] ?? '';
       _city = cities.contains(d['city']) ? d['city'] : '臺北市';
       _age.text = e['age'] ?? '';
       _living.text = e['living'] ?? '';
@@ -56,6 +58,7 @@ class _ElderPageState extends State<ElderPage> {
         'elderName': _name.text.trim(),
         'elder': {'age': _age.text, 'living': _living.text, 'meds': _meds.text, 'allergies': _allergies.text, 'history': _history.text},
         'city': _city,
+        'aiNotes': _aiNotes.text.trim(),
         if (_robotName.text.trim().isNotEmpty) 'robotName': _robotName.text.trim(),
       });
       if (mounted) { toast(context, '已儲存，機器人一分鐘內會同步'); Navigator.pop(context); }
@@ -160,6 +163,11 @@ class _ElderPageState extends State<ElderPage> {
           _field('慣用藥物', _meds, lines: 2),
           _field('過敏', _allergies),
           _field('病史與注意事項', _history, lines: 2, hint: '例如：曾中風、使用助行器'),
+        ])),
+        const SizedBox(height: 14),
+        Container(padding: const EdgeInsets.all(16), decoration: cardDecoration, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          _field('跟長輩聊天要注意的事（最多 300 字）', _aiNotes, lines: 3, hint: '例如：阿嬤聽台語比較習慣，用詞簡單；不要提到爺爺過世的事'),
+          const Text('機器人聊天時會照這裡說的注意，存檔後下一次聊天就生效。', style: TextStyle(color: brandMuted, fontSize: 13)),
         ])),
         const SizedBox(height: 14),
         Container(padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4), decoration: cardDecoration, child: SwitchListTile(

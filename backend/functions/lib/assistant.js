@@ -95,17 +95,25 @@ const TOOLS = [{
 }];
 
 /** 系統提示：原本的聊天個性＋現在時間＋可以聯絡的家人＋已有的提醒＋什麼時候用工具。 */
+/**
+ * 給 Gemini 的系統提示，順序：身分 → 團隊的說話方式 → 家人填的注意事項 → 團隊的指令規則 → 系統自動資訊 → 固定安全規則。
+ * ctx.rules＝守護中心網頁設定的規則（沒有就用預設）；ctx.notes＝家人在家屬 App 填的「跟長輩聊天要注意的事」。
+ */
 function assistantPrompt(name, ctx) {
+  const rules = { ...C.DEFAULT_AI_RULES, ...(ctx.rules || {}) };
   const contacts = (ctx.contacts || []).map((c) => `${c.name}（${c.relation}）`).join("、") || "（還沒有家人加入）";
   const reminders = (ctx.reminders || []).map((r) => `${r.repeat === "daily" ? "每天" : r.date || ""} ${String(r.hour).padStart(2, "0")}:${String(r.minute).padStart(2, "0")} ${r.text}`).join("；") || "（沒有）";
-  return `${C.systemPrompt(name)}
-現在是台灣時間 ${ctx.now.text}。長輩住在${ctx.city || "臺北市"}。
-可以聯絡的家人：${contacts}。
-目前的提醒：${reminders}。
-長輩要你打電話、傳訊息給家人、設定或取消提醒、問天氣時，一定要呼叫對應的工具，不要只用說的。
-長輩不想聊、要結束對話時，呼叫 end_chat，不要再多說。
-長輩問現在幾點、今天幾號、星期幾、農曆幾號、目前有哪些提醒時，直接回答。
-聽不清楚要找哪位家人時，先問清楚，不要猜。`;
+  const notes = String(ctx.notes || "").trim();
+  return [
+    C.identityLine(name),
+    rules.persona,
+    notes ? `家人提醒你跟${name}聊天時要注意：${notes}` : "",
+    rules.commands,
+    `現在是台灣時間 ${ctx.now.text}。長輩住在${ctx.city || "臺北市"}。`,
+    `可以聯絡的家人：${contacts}。`,
+    `目前的提醒：${reminders}。`,
+    C.SAFETY_RULES,
+  ].filter(Boolean).join("\n");
 }
 
 /** 呼叫 Gemini（帶工具）。回傳 { text, call }，call = { name, args } 或 null。 */

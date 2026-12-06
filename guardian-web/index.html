@@ -80,7 +80,8 @@
 <div id="app" style="display:none">
   <aside>
     <div class="brand">Neara 守護中心</div>
-    <a class="nav on" href="#">事件佇列<span class="badge" id="navBadge" style="display:none"></span></a>
+    <a class="nav on" href="#" id="navQueue">事件佇列<span class="badge" id="navBadge" style="display:none"></span></a>
+    <a class="nav" href="#rules" id="navRules">AI 規則</a>
     <div class="foot">
       <span id="who"></span>
       <span id="clock"></span>
@@ -89,7 +90,7 @@
       <span><a href="legal/privacy.html" target="_blank">隱私權政策</a>・<a href="legal/terms.html" target="_blank">服務條款</a></span>
     </div>
   </aside>
-  <div class="content">
+  <div class="content" id="queueView">
     <header>
       <h1>事件佇列</h1>
       <span class="pill red" id="pAlert">警報中 0</span>
@@ -108,6 +109,36 @@
         <div class="detail" id="detail"><div class="empty">請從左邊選一個事件</div></div>
       </section>
     </main>
+  </div>
+
+  <!-- AI 規則：機器人跟長輩聊天時照這些規則說話。管理員可以改，改完下一句話就生效；值班員只能看 -->
+  <div class="content" id="rulesView" style="display:none">
+    <header>
+      <h1>AI 規則</h1>
+      <span class="pill" id="rulesWho"></span>
+      <span class="grow"></span>
+      <span class="muted" id="rulesUpdated"></span>
+    </header>
+    <div class="detail rules">
+      <p class="muted">機器人跟長輩聊天時，AI 會依下面的順序讀規則：身分 → <b>說話方式</b> → 家人在家屬 App 填的注意事項 → <b>指令規則</b> → 系統自動資訊 → 固定安全規則。改完按「儲存」，下一句話就生效，不用重新部署。</p>
+      <h3>說話方式（語氣、句數、要不要反問）</h3>
+      <textarea id="rPersona" rows="6"></textarea>
+      <h3>指令規則（什麼時候打電話、傳 LINE、設提醒、結束聊天）</h3>
+      <textarea id="rCommands" rows="6"></textarea>
+      <div class="row" style="margin-top:10px">
+        <input id="rNote" placeholder="這次改了什麼（選填，會留在修改紀錄）" style="flex:1;min-width:200px;padding:10px;border-radius:10px;border:1px solid #D9D2C5;background:var(--bg);font:inherit">
+        <button class="primary" id="rSave">儲存</button>
+        <button id="rDefault">填回預設</button>
+      </div>
+      <p class="muted" id="rMsg"></p>
+      <h3>系統自動加上的（不能改）</h3>
+      <table><tr><td>身分</td><td>你是一台住在長輩家裡的居家陪伴機器人，正在跟「（長輩稱呼）」聊天。</td></tr>
+        <tr><td>家人注意事項</td><td>家人在家屬 App「長輩資料 → 跟長輩聊天要注意的事」填的內容（每位長輩不同）</td></tr>
+        <tr><td>自動資訊</td><td>現在的台灣時間與農曆、長輩所在縣市、可以聯絡的家人（名字＋稱謂）、目前的提醒</td></tr>
+        <tr><td>安全規則</td><td id="rSafety" style="white-space:pre-wrap"></td></tr></table>
+      <h3>修改紀錄（最近 20 次）</h3>
+      <div id="rHistory" class="muted">載入中…</div>
+    </div>
   </div>
 </div>
 

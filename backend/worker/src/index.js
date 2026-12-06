@@ -23,6 +23,8 @@ const APP_ACTIONS = {
   resolveIncident: H.resolveIncident,
   updateDeviceConfig: H.updateDeviceConfig,
   updateReminders: H.updateReminders,
+  getAiRules: (d, uid) => H.getAiRules(d, uid),
+  updateAiRules: H.updateAiRules,
   createLineLinkCode: (d, uid) => H.createLineLinkCode(d, uid),
   createInviteCode: H.createInviteCode,
   updateGuardians: H.updateGuardians,

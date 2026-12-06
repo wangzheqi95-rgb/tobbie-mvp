@@ -240,7 +240,10 @@ async function chat(deps, dev, body) {
     .filter((r) => r && typeof r.text === "string")
     .map((r) => ({ text: r.text.slice(0, 30), hour: Number(r.hour) || 0, minute: Number(r.minute) || 0, repeat: r.repeat === "once" ? "once" : "daily", date: r.date || null }));
   const now = A.taipeiNow(deps.now());
-  const ctx = { now, city, contacts: contacts.map((c) => ({ name: c.name, relation: c.relation })), reminders };
+  const ctx = {
+    now, city, contacts: contacts.map((c) => ({ name: c.name, relation: c.relation })), reminders,
+    rules: await aiRulesOf(deps), notes: String(dev.data.aiNotes || "").slice(0, C.AI_NOTES_MAX),
+  };
   const out = await deps.chat(name, history.map((h) => ({ role: h.role === "user" ? "user" : "model", text: String(h.text || "").slice(0, 500) })), ctx);
   const r = typeof out === "string" ? { text: out, call: null } : (out || { text: "", call: null });
   const lastUser = [...history].reverse().find((h) => h && h.role === "user");
@@ -313,6 +316,50 @@ async function updateReminders(deps, uid, data) {
   await dref.update({ reminders });
   await audit(deps, uid, "updateReminders", { deviceId: dref.id, add: !!data.add, remove: !!data.remove });
   return { reminders };
+}
+
+// ------------------------------------------------------------------ AI 回答規則（守護中心網頁「AI 規則」頁）
+const rulesCache = new WeakMap(); // 資料庫 → { rules, at }：同一個執行環境 60 秒內不重讀
+/** 目前的團隊規則（資料庫 config/aiRules；沒設過就是預設）。 */
+async function aiRulesOf(deps) {
+  const c = rulesCache.get(deps.db);
+  if (c && deps.now() - c.at >= 0 && deps.now() - c.at < 60_000) return c.rules;
+  let rules = { ...C.DEFAULT_AI_RULES };
+  try {
+    const s = await deps.db.collection("config").doc("aiRules").get();
+    if (s.exists) rules = { persona: s.data().persona || rules.persona, commands: s.data().commands || rules.commands };
+  } catch (e) { console.warn("read aiRules failed", e.message); }
+  rulesCache.set(deps.db, { rules, at: deps.now() });
+  return rules;
+}
+/** 守護中心值班員、管理員看規則：目前的、預設的、固定安全規則、最近 20 次修改紀錄。 */
+async function getAiRules(deps, uid) {
+  const user = await userOf(deps, uid);
+  if (!["guardian", "admin"].includes(user.role)) throw new HttpError(403, "沒有權限");
+  const s = await deps.db.collection("config").doc("aiRules").get();
+  const cur = s.exists ? s.data() : {};
+  const hist = (await deps.db.collection("config").doc("aiRules").collection("history").get()).docs
+    .map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => b.at - a.at).slice(0, 20);
+  return {
+    persona: cur.persona || C.DEFAULT_AI_RULES.persona, commands: cur.commands || C.DEFAULT_AI_RULES.commands,
+    updatedAt: cur.updatedAt || null, updatedByName: cur.updatedByName || null,
+    defaults: C.DEFAULT_AI_RULES, safety: C.SAFETY_RULES, canEdit: user.role === "admin", history: hist,
+  };
+}
+/** 管理員改規則：存目前的、另存一份修改紀錄（可以還原）；下一句話就生效。 */
+async function updateAiRules(deps, uid, data) {
+  const user = await userOf(deps, uid);
+  if (user.role !== "admin") throw new HttpError(403, "只有管理員可以修改 AI 規則");
+  const persona = String(data.persona || "").trim(), commands = String(data.commands || "").trim();
+  if (!persona || !commands) throw new HttpError(400, "說話方式和指令規則都不能是空的");
+  if (persona.length > C.AI_RULE_MAX || commands.length > C.AI_RULE_MAX) throw new HttpError(400, `每一段最多 ${C.AI_RULE_MAX} 字`);
+  const rec = { persona, commands, updatedBy: uid, updatedByName: user.displayName || user.email || "管理員", updatedAt: deps.now() };
+  const ref = deps.db.collection("config").doc("aiRules");
+  await ref.set(rec);
+  await ref.collection("history").doc().set({ persona, commands, by: uid, byName: rec.updatedByName, at: rec.updatedAt, note: String(data.note || "").slice(0, 100) });
+  rulesCache.delete(deps.db); // 下一句話就用新規則
+  await audit(deps, uid, "updateAiRules", { personaLength: persona.length, commandsLength: commands.length });
+  return { ok: true };
 }
 
 // ------------------------------------------------------------------ 對話紀錄（家屬同意才記）
@@ -669,6 +716,8 @@ async function updateDeviceConfig(deps, uid, data) {
     if (c !== data.city.replace(/台/g, "臺").trim()) throw new HttpError(400, "不認識的縣市");
     patch.city = c;
   }
+  // 家人填的「跟長輩聊天要注意的事」（加進 AI 的規則，只影響這位長輩）
+  if (typeof data.aiNotes === "string") patch.aiNotes = data.aiNotes.trim().slice(0, C.AI_NOTES_MAX);
   if (typeof data.robotName === "string") {
     const n = data.robotName.trim();
     if (!/^[\u4e00-\u9fff]{2,4}$/.test(n)) throw new HttpError(400, "機器人的名字要 2 到 4 個中文字");
@@ -850,7 +899,7 @@ async function purgeExpired(deps, incidentsQueryOlderThan, chatsQueryOlderThan) 
 
 module.exports = {
   HttpError, route, authDevice, register, heartbeat, postIncident, patchIncident, chat, lineMessage, contactsOf,
-  postReminders, updateReminders, applyReminderOps,
+  postReminders, updateReminders, applyReminderOps, getAiRules, updateAiRules, aiRulesOf,
   bindDevice, resolveIncident, updateDeviceConfig, createLineLinkCode, lineWebhook, onIncidentWritten, purgeExpired,
   startVideoCall, endVideoCall, robotCall, deleteMyAccount, sendTestAlert, postHealth, createInviteCode, updateGuardians, updateMyProfile, ackIncident, escalateDue, notifyOffline, dailySummary, notifyUsers,
 };

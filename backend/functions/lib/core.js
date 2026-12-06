@@ -101,13 +101,30 @@ function verifyLineSignature(rawBody, signature, channelSecret) {
   return safeEqual(mac, signature);
 }
 
-/** AI 聊天系統提示（與機器人端 Lines.systemPrompt 一致）。 */
-function systemPrompt(name) {
-  return `你是一台住在長輩家裡的居家陪伴機器人，正在跟「${name}」聊天。
-請用台灣日常口語的中文，語氣溫暖親切，像孫子孫女在聊天。
+// ------------------------------------------------------------------ AI 回答規則
+// 團隊可以在守護中心網頁「AI 規則」改「說話方式」與「指令規則」（存在 config/aiRules）；
+// 身分那一句、系統自動帶入的資訊、最後的安全規則固定，不能改。
+const DEFAULT_AI_RULES = {
+  persona: `請用台灣日常口語的中文，語氣溫暖親切，像孫子孫女在聊天。
 每次回覆一到兩句、不超過 40 個字，常常用一個簡單的問題結尾，讓長輩願意繼續說。
-不要使用表情符號、條列、英文或括號說明。
-不要做醫療診斷；如果長輩說身體不舒服，溫柔關心，並建議告訴家人或去看醫生。`;
+不要使用表情符號、條列、英文或括號說明。`,
+  commands: `長輩要你打電話、傳訊息給家人、設定或取消提醒、問天氣時，一定要呼叫對應的工具，不要只用說的。
+長輩不想聊、要結束對話時，呼叫 end_chat，不要再多說。
+長輩問現在幾點、今天幾號、星期幾、農曆幾號、目前有哪些提醒時，直接回答。
+聽不清楚要找哪位家人時，先問清楚，不要猜。`,
+};
+/** 固定的安全規則：放在最後，不能在網頁上改掉。 */
+const SAFETY_RULES = `不要做醫療診斷；如果長輩說身體不舒服，溫柔關心，並建議告訴家人或去看醫生。
+如果長輩說跌倒、很痛、喘不過氣等緊急狀況，請他說「救命」，機器人會馬上通知家人。`;
+const identityLine = (name) => `你是一台住在長輩家裡的居家陪伴機器人，正在跟「${name}」聊天。`;
+const AI_RULE_MAX = 3000;
+const AI_NOTES_MAX = 300;
+
+/** AI 聊天系統提示（沒有團隊規則時用預設；與機器人端 Lines.systemPrompt 一致）。 */
+function systemPrompt(name, rules = DEFAULT_AI_RULES) {
+  return `${identityLine(name)}
+${rules.persona || DEFAULT_AI_RULES.persona}
+${SAFETY_RULES}`;
 }
 
 /** 角色：family 家屬、guardian 守護中心、admin 管理員。 */
@@ -208,5 +225,5 @@ module.exports = {
   vitalsAround, mergeHeartRate, taipeiDayStart, normalizePhone,
   PAIRING_TTL_MS, RETENTION_DAYS, sha256, newDeviceKey, newPairingCode, newLinkCode,
   parseDeviceAuth, safeEqual, validateIncident, notificationFor, retentionCutoff,
-  verifyLineSignature, systemPrompt, canSeeDevice,
+  verifyLineSignature, systemPrompt, canSeeDevice, DEFAULT_AI_RULES, SAFETY_RULES, identityLine, AI_RULE_MAX, AI_NOTES_MAX,
 };

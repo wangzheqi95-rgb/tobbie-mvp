@@ -56,6 +56,8 @@ async function firebaseSource() {
     },
     resolve: (deviceId, incidentId, note) => callApi("resolveIncident", { deviceId, incidentId, note }),
     ack: (deviceId, incidentId) => callApi("ackIncident", { deviceId, incidentId }),
+    getAiRules: () => callApi("getAiRules", {}),
+    saveAiRules: (persona, commands, note) => callApi("updateAiRules", { persona, commands, note }),
   };
 }
 
@@ -94,7 +96,52 @@ function demoSource() {
       incidents = incidents.map((x) => (x.id === incidentId ? { ...x, ackAt: Date.now(), ackByName: "守護中心 展示值班員", escNextAt: null } : x));
       watcher && watcher(incidents);
     },
+    getAiRules: async () => ({ ...demoRules, defaults: DEMO_DEFAULTS, safety: "不要做醫療診斷；如果長輩說身體不舒服，溫柔關心，並建議告訴家人或去看醫生。", canEdit: true, history: demoHistory }),
+    saveAiRules: async (persona, commands, note) => {
+      demoRules = { persona, commands, updatedAt: Date.now(), updatedByName: "展示管理員" };
+      demoHistory = [{ persona, commands, byName: "展示管理員", at: Date.now(), note }, ...demoHistory].slice(0, 20);
+    },
   };
+}
+const DEMO_DEFAULTS = { persona: "請用台灣日常口語的中文，語氣溫暖親切。", commands: "長輩要打電話時，一定要呼叫工具。" };
+let demoRules = { ...DEMO_DEFAULTS, updatedAt: null, updatedByName: null }, demoHistory = [];
+
+// ------------------------------------------------------------------ AI 規則頁
+let rulesData = null;
+function showView(rules) {
+  $("queueView").style.display = rules ? "none" : "flex";
+  $("rulesView").style.display = rules ? "flex" : "none";
+  $("navQueue").classList.toggle("on", !rules);
+  $("navRules").classList.toggle("on", rules);
+  if (rules) loadRules();
+}
+async function loadRules() {
+  $("rMsg").textContent = "";
+  try { rulesData = await src.getAiRules(); } catch (e) { $("rHistory").textContent = "讀取失敗：" + e.message; return; }
+  const r = rulesData;
+  $("rPersona").value = r.persona; $("rCommands").value = r.commands; $("rSafety").textContent = r.safety;
+  for (const id of ["rPersona", "rCommands", "rNote", "rSave", "rDefault"]) $(id).disabled = !r.canEdit;
+  $("rulesWho").textContent = r.canEdit ? "管理員：可以修改" : "值班員：只能看";
+  $("rulesUpdated").textContent = r.updatedAt ? `最後修改：${fmt(r.updatedAt)}（${r.updatedByName || "管理員"}）` : "目前是預設規則";
+  $("rHistory").innerHTML = r.history.length ? r.history.map((h, i) => `
+    <div class="item" style="cursor:default;margin-bottom:8px">
+      <div class="top"><span>${esc(fmt(h.at))}・${esc(h.byName || "管理員")}</span>${r.canEdit ? `<button data-i="${i}" class="restore">還原這一版</button>` : ""}</div>
+      ${h.note ? `<div class="sub">${esc(h.note)}</div>` : ""}
+      <details><summary class="muted">看內容</summary><p style="white-space:pre-wrap">${esc(h.persona)}</p><p style="white-space:pre-wrap">${esc(h.commands)}</p></details>
+    </div>`).join("") : "還沒有修改過。";
+  document.querySelectorAll("button.restore").forEach((b) => (b.onclick = () => {
+    const h = r.history[Number(b.dataset.i)];
+    $("rPersona").value = h.persona; $("rCommands").value = h.commands; $("rNote").value = `還原 ${fmt(h.at)} 的版本`;
+    $("rMsg").textContent = "已填入那一版，按「儲存」才會生效。";
+  }));
+}
+async function saveRules() {
+  if (!confirm("儲存後，所有機器人下一句話就會照新規則說話。確定嗎？")) return;
+  $("rSave").disabled = true;
+  try {
+    await src.saveAiRules($("rPersona").value, $("rCommands").value, $("rNote").value);
+    $("rNote").value = ""; await loadRules(); $("rMsg").textContent = "已儲存，下一句話就生效。";
+  } catch (e) { $("rMsg").textContent = "儲存失敗：" + e.message; } finally { $("rSave").disabled = !rulesData?.canEdit; }
 }
 
 // ------------------------------------------------------------------ 監護人升級狀態
@@ -242,6 +289,10 @@ async function main() {
   setInterval(() => items.some(isOpenAlert) && renderList(), 15000); // 更新「幾分鐘後通知下一位」
   $("btnSound").onclick = () => { audioCtx = audioCtx || new AudioContext(); soundOn = !soundOn; $("btnSound").textContent = soundOn ? "關閉警報音" : "開啟警報音"; renderList(); };
   $("btnLogout").onclick = () => src.logout();
+  $("navQueue").onclick = (e) => { e.preventDefault(); history.replaceState(null, "", location.pathname + location.search); showView(false); };
+  $("navRules").onclick = (e) => { e.preventDefault(); history.replaceState(null, "", "#rules"); showView(true); };
+  $("rSave").onclick = saveRules;
+  $("rDefault").onclick = () => { if (!rulesData) return; $("rPersona").value = rulesData.defaults.persona; $("rCommands").value = rulesData.defaults.commands; $("rNote").value = "填回預設"; $("rMsg").textContent = "已填回預設，按「儲存」才會生效。"; };
   $("btnLogin").onclick = async () => { try { await src.login($("email").value, $("pw").value); } catch (e) { $("loginMsg").textContent = "登入失敗：" + e.message; } };
   let unsub = null;
   src.onUser((u) => {
@@ -249,6 +300,7 @@ async function main() {
     if (!u) { $("app").style.display = "none"; $("login").style.display = "block"; return; }
     if (!["guardian", "admin"].includes(u.role)) { $("login").style.display = "block"; $("app").style.display = "none"; $("loginMsg").textContent = "這個帳號沒有守護中心權限，請聯絡管理員。"; src.logout(); return; }
     $("login").style.display = "none"; $("app").style.display = "grid";
+    showView(location.hash === "#rules");
     $("who").textContent = `${u.displayName || u.email}（${u.role === "admin" ? "管理員" : "守護中心"}）`;
     unsub = src.watchIncidents((list) => {
       items = list;

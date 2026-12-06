@@ -260,3 +260,41 @@ test("測試事件（暫停中或模擬跌倒）：照樣記錄，不通知任�
   assert.equal(v.summary.test, true);
   assert.equal(C.notificationFor(null, v.summary, "王阿嬤"), null);
 });
+
+test("AI 規則：預設規則、管理員修改後馬上生效、修改紀錄、家人注意事項、安全規則固定", async () => {
+  const { f, d, devId, auth } = await setup();
+  const C = require("../lib/core");
+  let prompt = "";
+  f.deps.chat = async (name, history, ctx) => { prompt = A.assistantPrompt(name, ctx); return { text: "好", call: null }; };
+  const talk = () => H.route(d, req("POST", "/api/device/chat", { name: "王阿嬤", history: [{ role: "user", text: "你好" }] }, auth));
+  await talk();
+  assert.match(prompt, /^你是一台住在長輩家裡的居家陪伴機器人，正在跟「王阿嬤」聊天。/);
+  assert.ok(prompt.includes(C.DEFAULT_AI_RULES.persona) && prompt.includes(C.DEFAULT_AI_RULES.commands), "沒設過用預設");
+  assert.ok(prompt.trim().endsWith(C.SAFETY_RULES), "安全規則固定在最後");
+
+  await d.db.collection("users").doc("boss").set({ role: "admin", displayName: "小黑" });
+  await d.db.collection("users").doc("staff").set({ role: "guardian", displayName: "林專員" });
+  await assert.rejects(H.updateAiRules(d, "staff", { persona: "a", commands: "b" }), /只有管理員/);
+  await assert.rejects(H.updateAiRules(d, "ming", { persona: "a", commands: "b" }), /只有管理員/);
+  await assert.rejects(H.getAiRules(d, "ming"), /沒有權限/);
+  await assert.rejects(H.updateAiRules(d, "boss", { persona: " ", commands: "b" }), /不能是空的/);
+  await H.updateAiRules(d, "boss", { persona: "每次只回一句，不要反問。", commands: "要打電話就呼叫工具。" });
+  await talk();
+  assert.ok(prompt.includes("每次只回一句，不要反問。") && !prompt.includes("常常用一個簡單的問題結尾"), "改完下一句就生效");
+  assert.ok(prompt.trim().endsWith(C.SAFETY_RULES), "改了規則，安全規則還在");
+  f.advance(1000);
+  await H.updateAiRules(d, "boss", { persona: "第二版", commands: "第二版指令" });
+  const seen = await H.getAiRules(d, "staff");
+  assert.equal(seen.canEdit, false, "值班員只能看");
+  assert.equal(seen.persona, "第二版");
+  assert.deepEqual(seen.history.map((h) => h.persona), ["第二版", "每次只回一句，不要反問。"], "修改紀錄新的在前");
+  assert.equal(seen.history[0].byName, "小黑");
+  assert.equal((await H.getAiRules(d, "boss")).canEdit, true);
+
+  // 家人填的注意事項，只影響這位長輩
+  await H.updateDeviceConfig(d, "mei", { deviceId: devId, aiNotes: "阿嬤聽台語比較習慣，用詞簡單；不要提到爺爺。" });
+  await talk();
+  assert.match(prompt, /家人提醒你跟王阿嬤聊天時要注意：阿嬤聽台語比較習慣/);
+  await H.updateDeviceConfig(d, "mei", { deviceId: devId, aiNotes: "x".repeat(400) });
+  assert.equal(f.store.docs.get(`devices/${devId}`).aiNotes.length, 300);
+});
