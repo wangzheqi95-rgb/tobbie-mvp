@@ -20,7 +20,13 @@ ask()  { local a; read -r -p "$1 " a; printf "%s" "$a"; }
 yes_no() { local a; a=$(ask "$1 (y/n)"); [[ "$a" == "y" || "$a" == "Y" ]]; }
 
 command -v node >/dev/null || die "找不到 Node.js"
-if [ -d "$REPO_DIR/.git" ]; then git -C "$REPO_DIR" pull --ff-only -q || die "更新程式碼失敗"
+if [ -d "$REPO_DIR/.git" ]; then
+  NEARA_OLD=$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || true)
+  git -C "$REPO_DIR" pull --ff-only -q || die "更新程式碼失敗"
+  # 程式碼有更新：改跑新版的這支腳本
+  if [ "$NEARA_OLD" != "$(git -C "$REPO_DIR" rev-parse HEAD)" ] && [ -z "${NEARA_REEXEC:-}" ]; then
+    NEARA_REEXEC=1 exec bash "$REPO_DIR/scripts/$(basename "$0")" "$@"
+  fi
 else git clone -q https://github.com/wangzheqi95-rgb/tobbie-mvp.git "$REPO_DIR" || die "下載程式碼失敗"; fi
 
 # 1. 要設定誰

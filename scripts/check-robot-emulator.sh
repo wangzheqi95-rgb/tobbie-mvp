@@ -38,7 +38,12 @@ cleanup() {
 # ------------------------------------------------------------------ 1. 程式碼與工具
 step "1/5 程式碼與開發工具"
 if [ -d "$REPO_DIR/.git" ]; then
+  NEARA_OLD=$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || true)
   git -C "$REPO_DIR" pull --ff-only || die "更新程式碼失敗"
+  # 程式碼有更新：改跑新版的這支腳本（不然這次會跑到舊版，新加的步驟不會出現）
+  if [ "$NEARA_OLD" != "$(git -C "$REPO_DIR" rev-parse HEAD)" ] && [ -z "${NEARA_REEXEC:-}" ]; then
+    NEARA_REEXEC=1 exec bash "$REPO_DIR/scripts/$(basename "$0")" "$@"
+  fi
 else
   git clone https://github.com/wangzheqi95-rgb/tobbie-mvp.git "$REPO_DIR" || die "下載程式碼失敗"
 fi

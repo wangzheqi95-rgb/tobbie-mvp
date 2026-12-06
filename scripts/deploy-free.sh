@@ -42,7 +42,12 @@ ok "git、Node.js $(node -v)"
 # ------------------------------------------------------------------ 2. 程式碼
 step "2/5 下載程式碼"
 if [ -d "$REPO_DIR/.git" ]; then
+  NEARA_OLD=$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || true)
   git -C "$REPO_DIR" pull --ff-only || die "更新程式碼失敗（資料夾裡可能有你改過的檔案）：$REPO_DIR"
+  # 程式碼有更新：改跑新版的這支腳本（不然這次會跑到舊版，新加的步驟不會出現）
+  if [ "$NEARA_OLD" != "$(git -C "$REPO_DIR" rev-parse HEAD)" ] && [ -z "${NEARA_REEXEC:-}" ]; then
+    NEARA_REEXEC=1 exec bash "$REPO_DIR/scripts/$(basename "$0")" "$@"
+  fi
   ok "已更新到最新版：$REPO_DIR"
 else
   mkdir -p "$(dirname "$REPO_DIR")"
