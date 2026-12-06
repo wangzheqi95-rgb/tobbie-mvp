@@ -17,7 +17,7 @@ import org.vosk.android.StorageService
  */
 class WakeListener(
     private val ctx: Context,
-    wakeWord: String,
+    val wakeWord: String,
     private val onWake: () -> Unit,
     private val onEmergency: (String) -> Unit,
     private val log: (String) -> Unit,

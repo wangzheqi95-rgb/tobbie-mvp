@@ -33,7 +33,7 @@ export async function accessToken(env, fetchFn = fetch, nowSec = Math.floor(Date
   const key = await crypto.subtle.importKey("pkcs8", pemToDer(sa.key), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
   const unsigned = `${b64urlJson({ alg: "RS256", typ: "JWT" })}.${b64urlJson({
     iss: sa.email, sub: sa.email, aud: "https://oauth2.googleapis.com/token", iat: nowSec, exp: nowSec + 3600,
-    scope: "https://www.googleapis.com/auth/cloud-platform",
+    scope: "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/spreadsheets", // 試算表：對話紀錄
   })}`;
   const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, enc.encode(unsigned));
   const r = await fetchFn("https://oauth2.googleapis.com/token", {
@@ -113,3 +113,30 @@ export async function deleteAuthUser(env, uid, fetchFn = fetch) {
 }
 
 export const _test = { b64url, fromB64url, reset: () => { cachedToken = null; jwks = null; } };
+
+// ---------------------------------------------------------------- Google 試算表（對話紀錄給團隊找優化方向）
+/** 在試算表第一個分頁最後面加一列。試算表要先分享給服務帳戶（可編輯）。 */
+export async function sheetAppend(env, sheetId, row, fetchFn = fetch) {
+  const token = await accessToken(env, fetchFn);
+  const r = await fetchFn(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/A1:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ values: [row.map((x) => String(x ?? ""))] }),
+  });
+  if (!r.ok) throw new Error(`寫入試算表失敗 ${r.status} ${(await r.text()).slice(0, 200)}`);
+}
+
+/** 檢查試算表能不能寫（部署檢查用）：讀試算表名稱。回傳 "ok" 或原因。 */
+export async function sheetCheck(env, sheetId, fetchFn = fetch) {
+  try {
+    const token = await accessToken(env, fetchFn);
+    const r = await fetchFn(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=properties.title`, { headers: { Authorization: `Bearer ${token}` } });
+    if (r.ok) return "ok";
+    if (r.status === 403) {
+      const t = await r.text();
+      return /SERVICE_DISABLED|has not been used|is disabled/i.test(t) ? "還沒啟用 Google Sheets API" : "沒有權限：試算表還沒分享給服務帳戶（可編輯）";
+    }
+    if (r.status === 404) return "找不到這個試算表（ID 不對）";
+    return `錯誤 ${r.status}`;
+  } catch (e) { return `錯誤：${e.message}`; }
+}

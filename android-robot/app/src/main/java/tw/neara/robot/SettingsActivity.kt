@@ -72,6 +72,7 @@ class SettingsActivity : AppCompatActivity() {
 
         // ================================================================ 常用
         title("長者")
+        hint("家屬在家屬 App 設定過的稱呼、所在縣市、機器人名字，會在一分鐘內蓋過這裡。")
         text("稱呼", { prefs.elderName }, { prefs.elderName = it })
         text("機器人的名字（叫它才回應；說「救命」「跌倒了」「好痛」不用叫名字）", { prefs.wakeWord }, { prefs.wakeWord = it.trim().ifBlank { "小安" } })
         val cities = listOf("臺北市", "新北市", "基隆市", "桃園市", "新竹市", "新竹縣", "苗栗縣", "臺中市", "彰化縣", "南投縣", "雲林縣",
@@ -107,7 +108,8 @@ class SettingsActivity : AppCompatActivity() {
         val kinds = listOf("none" to "無底盤（只用手機）", "s6" to "石頭 S6（區網控制）", "tobbie" to "Tobbie II（藍牙）")
         spinner("底盤種類", kinds.map { it.second }, kinds.indexOfFirst { it.first == prefs.chassis }) { prefs.chassis = kinds[it].first }
         text("石頭 S6 的 IP", { prefs.s6Ip }, { prefs.s6Ip = it }, InputType.TYPE_CLASS_TEXT)
-        text("石頭 S6 金鑰（32 位）", { prefs.s6Token }, { prefs.s6Token = it }, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        // 金鑰：自動去掉多複製到的「TOKEN:」、空白、冒號、橫線
+        text("石頭 S6 金鑰（32 個字，0–9、a–f）", { prefs.s6Token }, { prefs.s6Token = cleanToken(it) }, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         check("平常跟著長輩轉向、靠近", { prefs.follow }, { prefs.follow = it })
         hint("人偏離畫面中間就轉過去；離太遠會慢慢往前一小段（最快 0.15 m/s）。跌倒詢問與警報時不會動。")
         check("使用前鏡頭（跟表情臉同一面，建議）", { prefs.useFrontCamera }, { prefs.useFrontCamera = it })
@@ -215,7 +217,12 @@ class SettingsActivity : AppCompatActivity() {
             setOnClickListener {
                 saves.forEach { it() }
                 if (prefs.chassis == "s6" && runCatching { MiioCodec.tokenFromHex(prefs.s6Token) }.isFailure) {
-                    Toast.makeText(this@SettingsActivity, "S6 金鑰格式不對（要 32 位十六進位）", Toast.LENGTH_LONG).show()
+                    // 說清楚哪裡不對（不顯示金鑰內容）
+                    val t = prefs.s6Token
+                    val bad = t.any { it !in "0123456789abcdef" }
+                    val msg = "S6 金鑰格式不對：要剛好 32 個字，現在是 ${t.length} 個字" +
+                        (if (bad) "，而且有不是 0–9、a–f 的字（可能複製到別的欄位，例如 BLE KEY）" else "") + "。其他設定已經存好了。"
+                    AlertDialog.Builder(this@SettingsActivity).setTitle("金鑰格式不對").setMessage(msg).setPositiveButton("好", null).show()
                     return@setOnClickListener
                 }
                 Toast.makeText(this@SettingsActivity, "已儲存，部分設定重開 App 後生效", Toast.LENGTH_SHORT).show()
@@ -230,6 +237,9 @@ class SettingsActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         outState.putBoolean("advanced", advRef?.visibility == View.VISIBLE)
     }
+
+    /** 去掉「TOKEN:」字樣與所有不是英文數字的字（空白、冒號、橫線、換行），轉小寫。 */
+    private fun cleanToken(s: String) = s.replace(Regex("(?i)token"), "").filter { it.isLetterOrDigit() }.lowercase()
 
     /** 人臉辨識嚴格度只在家屬同意後才有意義。 */
     private fun faceThresholdVisible() = prefs.faceConsent

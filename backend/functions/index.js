@@ -123,6 +123,7 @@ const callable = (fn, opts = {}) => onCall(opts, async (req) => {
 exports.bindDevice = callable(H.bindDevice);
 exports.resolveIncident = callable(H.resolveIncident);
 exports.updateDeviceConfig = callable(H.updateDeviceConfig);
+exports.updateReminders = callable(H.updateReminders);         // 家屬 App 新增／刪除提醒
 exports.createLineLinkCode = callable((d, uid) => H.createLineLinkCode(d, uid));
 exports.createInviteCode = callable(H.createInviteCode);   // 邀請其他家人
 exports.updateGuardians = callable(H.updateGuardians);     // 通知順序、稱謂、移除
@@ -178,6 +179,7 @@ exports.dailySummary = onSchedule({ schedule: "0 21 * * *", timeZone: "Asia/Taip
 // ---- 每天凌晨 3 點清除超過保存期限的事件
 exports.purgeExpired = onSchedule({ schedule: "0 3 * * *", timeZone: "Asia/Taipei" }, async () => {
   const n = await H.purgeExpired(deps(), async (cutoff) =>
-    (await admin.firestore().collectionGroup("incidents").where("start", "<", cutoff).limit(500).get()).docs);
+    (await admin.firestore().collectionGroup("incidents").where("start", "<", cutoff).limit(500).get()).docs,
+  async (cutoff) => (await admin.firestore().collectionGroup("chats").where("t", "<", cutoff).limit(500).get()).docs);
   logger.info("purged incidents", n);
 });

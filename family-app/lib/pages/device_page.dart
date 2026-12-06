@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import '../util.dart';
 import 'elder_page.dart';
 import 'guardians_page.dart';
+import 'chat_log_page.dart';
 import 'incident_page.dart';
+import 'reminders_page.dart';
 import 'smart_devices_page.dart';
 
 /// 單一機器人：長者資料（可編輯，機器人一分鐘內同步）＋事件列表。
@@ -45,6 +47,22 @@ class DevicePage extends StatelessWidget {
                   subtitle: Text(guardianOrder(d).map((u) => (d['memberNames'] ?? {})[u] ?? '家人').join(' → ') + ' ＋ 守護中心'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => GuardiansPage(deviceId: deviceId))),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.alarm, color: brandTeal),
+                  title: const Text('提醒'),
+                  subtitle: Text('${((d['reminders'] as List?) ?? const []).length} 則（吃藥、看醫生…）'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => RemindersPage(deviceId: deviceId))),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.forum_outlined, color: brandTeal),
+                  title: const Text('對話紀錄'),
+                  subtitle: Text((d['chatLog'] as Map?)?['enabled'] == true ? '已開啟（保留 90 天）' : '未開啟（到長輩資料打開）'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ChatLogPage(deviceId: deviceId))),
                 ),
                 const Divider(height: 1),
                 ListTile(

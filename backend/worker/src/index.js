@@ -13,7 +13,7 @@ import H from "../../functions/lib/handlers.js";
 import C from "../../functions/lib/core.js";
 import A from "../../functions/lib/assistant.js";
 import { createDb } from "./firestore.js";
-import { accessToken, verifyIdToken, fcmSend, deleteAuthUser, serviceAccount } from "./google.js";
+import { accessToken, verifyIdToken, fcmSend, deleteAuthUser, serviceAccount, sheetAppend, sheetCheck } from "./google.js";
 
 const INCIDENT_DOC = /^devices\/([^/]+)\/incidents\/([^/]+)$/;
 
@@ -22,6 +22,7 @@ const APP_ACTIONS = {
   bindDevice: H.bindDevice,
   resolveIncident: H.resolveIncident,
   updateDeviceConfig: H.updateDeviceConfig,
+  updateReminders: H.updateReminders,
   createLineLinkCode: (d, uid) => H.createLineLinkCode(d, uid),
   createInviteCode: H.createInviteCode,
   updateGuardians: H.updateGuardians,
@@ -41,6 +42,8 @@ export function makeDeps(env, fetchFn = fetch) {
       ? A.geminiAssist({ key: env.GEMINI_KEY, fetchFn, name, history, ctx })
       : geminiChat(env, name, history, fetchFn),
     weather: (city, day, now) => A.weatherText({ key: env.CWA_KEY, fetchFn, city, day, now }),
+    // 對話紀錄寫到團隊的試算表（有設 CHAT_SHEET_ID 才寫）
+    sheetAppend: env.CHAT_SHEET_ID ? (row) => sheetAppend(env, env.CHAT_SHEET_ID, row, fetchFn) : null,
     sendPush: (tokens, msg) => sendPush(env, tokens, msg, fetchFn),
     sendLine: (to, text) => sendLine(env, to, text, fetchFn),
     sendRobotPush: (token, data) => sendRobotPush(env, token, data, fetchFn),
@@ -171,7 +174,7 @@ async function handleLine(req, env, fetchFn) {
 
 /** 只回報每個金鑰「有沒有設」，不回傳內容。 */
 const secretStatus = (env) => Object.fromEntries(
-  ["FIREBASE_SA", "GEMINI_KEY", "LINE_CHANNEL_TOKEN", "LINE_CHANNEL_SECRET", "AGORA_APP_ID", "AGORA_APP_CERT", "CWA_KEY"].map((k) => [k, !!env[k]]));
+  ["FIREBASE_SA", "GEMINI_KEY", "LINE_CHANNEL_TOKEN", "LINE_CHANNEL_SECRET", "AGORA_APP_ID", "AGORA_APP_CERT", "CWA_KEY", "CHAT_SHEET_ID"].map((k) => [k, !!env[k]]));
 
 export async function handle(req, env, fetchFn = fetch) {
   const url = new URL(req.url);
@@ -185,7 +188,10 @@ export async function handle(req, env, fetchFn = fetch) {
     if (url.searchParams.get("deep") !== "1") return json({ ok: true, service: "neara" });
     try {
       await makeDeps(env, fetchFn).db.collection("_health").doc("ping").get();
-      return json({ ok: true, service: "neara", firestore: "ok", secrets: secretStatus(env) });
+      // 服務帳戶的 Email（不是金鑰）：分享試算表時要用；試算表有設就順便檢查能不能寫
+      const extra = { serviceAccount: serviceAccount(env).email };
+      if (env.CHAT_SHEET_ID) extra.chatSheet = await sheetCheck(env, env.CHAT_SHEET_ID, fetchFn);
+      return json({ ok: true, service: "neara", firestore: "ok", secrets: secretStatus(env), ...extra });
     } catch (e) {
       console.error("health", e && e.message);
       return json({ ok: false, service: "neara", firestore: "連不上資料庫：服務帳戶金鑰（FIREBASE_SA）沒設或不對", secrets: secretStatus(env) }, 503);
@@ -233,7 +239,9 @@ export async function scheduled(env, fetchFn = fetch, now = Date.now(), jobs = j
     return n;
   });
   if (jobs.purge) await run("purged", () =>
-    H.purgeExpired(deps, async (cutoff) => (await deps.db.collectionGroup("incidents").where("start", "<", cutoff).limit(PURGE_PER_RUN).get()).docs));
+    H.purgeExpired(deps,
+      async (cutoff) => (await deps.db.collectionGroup("incidents").where("start", "<", cutoff).limit(PURGE_PER_RUN).get()).docs,
+      async (cutoff) => (await deps.db.collectionGroup("chats").where("t", "<", cutoff).limit(20).get()).docs));
   return out;
 }
 

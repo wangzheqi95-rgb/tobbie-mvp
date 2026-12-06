@@ -82,6 +82,11 @@ const TOOLS = [{
       parameters: { type: "OBJECT", properties: { text: { type: "STRING", description: "要取消的提醒內容" } }, required: ["text"] },
     },
     {
+      name: "end_chat",
+      description: "長輩不想聊了、要結束對話（例如「不要說了」「你可以停了」「我先去忙」）。",
+      parameters: { type: "OBJECT", properties: {} },
+    },
+    {
       name: "get_weather",
       description: "長輩問天氣、會不會下雨、要不要帶傘、冷不冷。",
       parameters: { type: "OBJECT", properties: { day: { type: "STRING", enum: ["today", "tomorrow"] } } },
@@ -98,6 +103,7 @@ function assistantPrompt(name, ctx) {
 可以聯絡的家人：${contacts}。
 目前的提醒：${reminders}。
 長輩要你打電話、傳訊息給家人、設定或取消提醒、問天氣時，一定要呼叫對應的工具，不要只用說的。
+長輩不想聊、要結束對話時，呼叫 end_chat，不要再多說。
 長輩問現在幾點、今天幾號、星期幾、農曆幾號、目前有哪些提醒時，直接回答。
 聽不清楚要找哪位家人時，先問清楚，不要猜。`;
 }
@@ -221,6 +227,8 @@ async function resolveCall(call, { contacts, text, weather }) {
       const t = String(a.text || "").trim().slice(0, 30);
       return { reply: `好，${t}的提醒取消了。`, action: { type: "reminder_cancel", text: t } };
     }
+    case "end_chat":
+      return { reply: "好，有事再叫我。", action: { type: "end" } };
     case "get_weather":
       return { reply: await weather(a.day === "tomorrow" ? "tomorrow" : "today") };
     default:

@@ -161,6 +161,13 @@ test("天氣：後端查好整理成一句話；沒設金鑰、查不到都有�
   assert.equal(r.reply, "高雄市today晴");
 });
 
+test("結束聊天：AI 判斷想結束，只回一句", async () => {
+  const { f, d, auth } = await setup();
+  fakeGemini(f, [["停", { name: "end_chat", args: {} }]]);
+  const r = await H.route(d, req("POST", "/api/device/chat", { history: [{ role: "user", text: "你可以停了" }] }, auth));
+  assert.deepEqual(r, { reply: "好，有事再叫我。", action: { type: "end" } });
+});
+
 test("心跳設定：家人電話清單（辨認來電用）", async () => {
   const { d, auth } = await setup();
   const b = await H.route(d, req("POST", "/api/device/heartbeat", { state: "MONITOR" }, auth));
@@ -169,4 +176,75 @@ test("心跳設定：家人電話清單（辨認來電用）", async () => {
     { name: "小美", relation: "女兒", phone: "0922333444" },
   ]);
   assert.deepEqual(b.config.callList.map((c) => c.name), ["大明", "小美"]);
+});
+
+test("提醒雲端同步：機器人送變動、家屬 App 新增刪除、心跳帶回", async () => {
+  const { f, d, devId, auth } = await setup();
+  // 舊機器人：還沒有雲端提醒欄位，心跳不帶 reminders（機器人會把手機上的傳上來）
+  let b = await H.route(d, req("POST", "/api/device/heartbeat", {}, auth));
+  assert.equal(b.config.reminders, undefined);
+  const r1 = await H.route(d, req("POST", "/api/device/reminders", { ops: [
+    { op: "add", reminder: { id: "rA", text: "吃藥", hour: 8, minute: 0, repeat: "daily" } },
+    { op: "add", reminder: { id: "rB", text: "看醫生", hour: 14, minute: 30, repeat: "once", date: "2026-12-07" } },
+    { op: "add", reminder: { id: "rC", text: "吃藥", hour: 8, minute: 0, repeat: "daily" } },
+    { op: "add", reminder: { text: "", hour: 9, minute: 0 } },
+    { op: "add", reminder: { text: "沒日期", hour: 9, minute: 0, repeat: "once" } },
+  ] }, auth));
+  assert.deepEqual(r1.reminders.map((r) => r.id), ["rB", "rC"], "同內容同時間只留一則；不合格的不收");
+  const add = await H.updateReminders(d, "mei", { deviceId: devId, add: { text: "量血壓", hour: 20, minute: 0, repeat: "daily" } });
+  assert.equal(add.reminders.length, 3);
+  const id = add.reminders[2].id;
+  await assert.rejects(H.updateReminders(d, "mei", { deviceId: devId, add: { text: "x", hour: 25, minute: 0 } }), /不對/);
+  await assert.rejects(H.updateReminders(d, "stranger", { deviceId: devId, remove: id }), /沒有權限/);
+  b = await H.route(d, req("POST", "/api/device/heartbeat", {}, auth));
+  assert.deepEqual(b.config.reminders.map((r) => r.text), ["看醫生", "吃藥", "量血壓"]);
+  await H.updateReminders(d, "mei", { deviceId: devId, remove: id });
+  const r2 = await H.route(d, req("POST", "/api/device/reminders", { ops: [{ op: "cancel", text: "藥" }] }, auth));
+  assert.deepEqual(r2.reminders.map((r) => r.text), ["看醫生"]);
+  assert.equal(H.applyReminderOps([], Array.from({ length: 25 }, (_, i) => ({ op: "add", reminder: { text: "事" + i, hour: 9, minute: 0, repeat: "daily" } })), 1).length, 20);
+});
+
+test("家屬設定縣市、機器人名字；心跳帶給機器人", async () => {
+  const { d, devId, auth } = await setup();
+  await H.updateDeviceConfig(d, "mei", { deviceId: devId, city: "台中市", robotName: "小福" });
+  const b = await H.route(d, req("POST", "/api/device/heartbeat", {}, auth));
+  assert.equal(b.config.city, "臺中市");
+  assert.equal(b.config.robotName, "小福");
+  await assert.rejects(H.updateDeviceConfig(d, "mei", { deviceId: devId, city: "火星市" }), /不認識的縣市/);
+  await assert.rejects(H.updateDeviceConfig(d, "mei", { deviceId: devId, robotName: "R2D2" }), /2 到 4 個中文字/);
+});
+
+test("對話紀錄：家屬同意才記，存資料庫＋試算表，90 天後刪除", async () => {
+  const { f, d, devId, auth } = await setup();
+  fakeGemini(f, [["女兒", { name: "call_family", args: { who: "女兒" } }]]);
+  const rows = [];
+  f.deps.sheetAppend = async (row) => { rows.push(row); };
+  const chats = () => [...f.store.docs.keys()].filter((k) => k.startsWith(`devices/${devId}/chats/`));
+  await H.route(d, req("POST", "/api/device/chat", { history: [{ role: "user", text: "今天好冷" }] }, auth));
+  assert.equal(chats().length, 0, "沒同意不記");
+  assert.equal(rows.length, 0);
+  await H.updateDeviceConfig(d, "ming", { deviceId: devId, chatLog: true });
+  assert.equal(f.store.docs.get(`devices/${devId}`).chatLog.by, "ming", "記錄誰同意");
+  let b = await H.route(d, req("POST", "/api/device/heartbeat", {}, auth));
+  assert.equal(b.config.chatLog, true);
+  await H.route(d, req("POST", "/api/device/chat", { history: [{ role: "model", text: "我在！" }, { role: "user", text: "今天好冷" }] }, auth));
+  await H.route(d, req("POST", "/api/device/chat", { history: [{ role: "user", text: "打給女兒" }] }, auth));
+  const logged = chats().map((k) => f.store.docs.get(k));
+  assert.deepEqual(logged.map((c) => [c.user, c.reply, c.action]), [["今天好冷", "王阿嬤好～", null], ["打給女兒", "要打電話給小美嗎？", "call"]]);
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows[1].slice(1), ["王阿嬤", devId.slice(-6), "打給女兒", "要打電話給小美嗎？", "call"]);
+  assert.match(rows[1][0], /^2026年12月6日/);
+  // 試算表寫不進去也不影響聊天
+  f.deps.sheetAppend = async () => { throw new Error("boom"); };
+  const r = await H.route(d, req("POST", "/api/device/chat", { history: [{ role: "user", text: "你好" }] }, auth));
+  assert.equal(r.reply, "王阿嬤好～");
+  // 關掉就不再記
+  await H.updateDeviceConfig(d, "ming", { deviceId: devId, chatLog: false });
+  const n = chats().length;
+  await H.route(d, req("POST", "/api/device/chat", { history: [{ role: "user", text: "你好" }] }, auth));
+  assert.equal(chats().length, n);
+  // 90 天後刪除
+  f.advance(91 * 24 * 3600 * 1000);
+  await H.purgeExpired(d, async () => [], async (cutoff) => (await d.db.collection("devices").doc(devId).collection("chats").where("t", "<", cutoff).get()).docs);
+  assert.equal(chats().length, 0);
 });

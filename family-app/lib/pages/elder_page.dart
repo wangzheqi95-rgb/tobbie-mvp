@@ -21,6 +21,11 @@ class _ElderPageState extends State<ElderPage> {
   final _history = TextEditingController();
   bool _loaded = false, _busy = false;
   bool _face = false; // 人臉辨識同意（立刻生效，不用按儲存）
+  bool _chatLog = false; // 對話紀錄同意（立刻生效，不用按儲存）
+  final _robotName = TextEditingController();
+  String _city = '臺北市';
+  static const cities = ['臺北市', '新北市', '基隆市', '桃園市', '新竹市', '新竹縣', '苗栗縣', '臺中市', '彰化縣', '南投縣', '雲林縣',
+    '嘉義市', '嘉義縣', '臺南市', '高雄市', '屏東縣', '宜蘭縣', '花蓮縣', '臺東縣', '澎湖縣', '金門縣', '連江縣'];
 
   @override
   void initState() {
@@ -30,6 +35,9 @@ class _ElderPageState extends State<ElderPage> {
       final e = Map<String, dynamic>.from(d['elder'] ?? {});
       _name.text = d['elderName'] ?? '';
       _face = (d['faceRecognition'] as Map?)?['enabled'] == true;
+      _chatLog = (d['chatLog'] as Map?)?['enabled'] == true;
+      _robotName.text = d['robotName'] ?? '小安';
+      _city = cities.contains(d['city']) ? d['city'] : '臺北市';
       _age.text = e['age'] ?? '';
       _living.text = e['living'] ?? '';
       _meds.text = e['meds'] ?? '';
@@ -47,6 +55,8 @@ class _ElderPageState extends State<ElderPage> {
         'deviceId': widget.deviceId,
         'elderName': _name.text.trim(),
         'elder': {'age': _age.text, 'living': _living.text, 'meds': _meds.text, 'allergies': _allergies.text, 'history': _history.text},
+        'city': _city,
+        if (_robotName.text.trim().isNotEmpty) 'robotName': _robotName.text.trim(),
       });
       if (mounted) { toast(context, '已儲存，機器人一分鐘內會同步'); Navigator.pop(context); }
     } catch (e) {
@@ -82,6 +92,32 @@ class _ElderPageState extends State<ElderPage> {
     }
   }
 
+  /// 對話紀錄：聊天內容屬於敏感個資，打開前說清楚記什麼、誰看得到、存多久。
+  Future<void> _toggleChatLog(bool on) async {
+    if (on) {
+      final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(
+        title: const Text('開啟對話紀錄？'),
+        content: const Text('開啟後，長輩跟機器人聊天的內容（長輩說的話、機器人的回答）會記下來：\n\n'
+            '・家人可以在「對話紀錄」查看，守護中心看不到\n・Neara 團隊會用來改進機器人的回答\n'
+            '・保留 90 天後自動刪除\n・不錄音，只記文字\n・開啟前請先取得長輩同意；隨時可以在這裡關掉', style: TextStyle(height: 1.6)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('先不要')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('長輩同意，開啟')),
+        ],
+      ));
+      if (ok != true) return;
+    }
+    setState(() => _busy = true);
+    try {
+      await functions.httpsCallable('updateDeviceConfig').call({'deviceId': widget.deviceId, 'chatLog': on});
+      if (mounted) { setState(() => _chatLog = on); toast(context, on ? '已開啟對話紀錄' : '已關閉，之後的對話不會再記'); }
+    } catch (e) {
+      if (mounted) toast(context, '設定失敗：${errText(e)}');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Widget _field(String label, TextEditingController c, {int lines = 1, TextInputType? type, String? hint}) => Padding(
       padding: const EdgeInsets.only(bottom: 14),
       child: TextField(controller: c, minLines: lines, maxLines: lines == 1 ? 1 : lines + 2, keyboardType: type,
@@ -102,6 +138,17 @@ class _ElderPageState extends State<ElderPage> {
         const SizedBox(height: 14),
         Container(padding: const EdgeInsets.all(16), decoration: cardDecoration, child: Column(children: [
           _field('機器人怎麼稱呼長輩', _name, hint: '例如：阿嬤'),
+          _field('機器人的名字（長輩叫它才回應，2–4 個中文字）', _robotName, hint: '例如：小安'),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: DropdownButtonFormField<String>(
+              value: _city,
+              items: [for (final c in cities) DropdownMenuItem(value: c, child: Text(c))],
+              onChanged: (v) => setState(() => _city = v ?? _city),
+              decoration: const InputDecoration(labelText: '所在縣市（機器人回答天氣用）', filled: true, fillColor: brandCream,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(12)))),
+            ),
+          ),
           Row(children: [
             Expanded(child: _field('年齡', _age, type: TextInputType.number)),
             const SizedBox(width: 10),
@@ -120,6 +167,13 @@ class _ElderPageState extends State<ElderPage> {
           onChanged: _busy ? null : _toggleFace,
           title: const Text('人臉辨識', style: TextStyle(fontWeight: FontWeight.w600)),
           subtitle: const Text('讓機器人認得長輩和家人（只在機器人上比對，不存照片）', style: TextStyle(color: brandMuted)),
+        )),
+        const SizedBox(height: 14),
+        Container(padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4), decoration: cardDecoration, child: SwitchListTile(
+          value: _chatLog,
+          onChanged: _busy ? null : _toggleChatLog,
+          title: const Text('記錄對話', style: TextStyle(fontWeight: FontWeight.w600)),
+          subtitle: const Text('記下長輩跟機器人聊了什麼（只有家人看得到，保留 90 天）', style: TextStyle(color: brandMuted)),
         )),
       ]),
     );

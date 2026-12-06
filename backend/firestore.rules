@@ -38,6 +38,11 @@ service cloud.firestore {
           allow write: if false;
         }
       }
+      // 對話紀錄（家屬同意才記）：只有家人看得到，守護中心值班員也看不到
+      match /chats/{cid} {
+        allow read: if isMember(did);
+        allow write: if false;
+      }
       // 視訊通話狀態（響鈴中、通話中、已結束）：家人用來顯示「對方未接／已掛斷」
       match /calls/{cid} {
         allow read: if isStaff() || isMember(did);

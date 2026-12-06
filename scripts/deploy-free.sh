@@ -140,6 +140,7 @@ put_secret LINE_CHANNEL_SECRET "LINE 簽章。同一個 channel →「Basic sett
 put_secret AGORA_APP_ID        "視訊。Agora 主控台 → Projects → Neara → App ID"
 put_secret AGORA_APP_CERT      "視訊。同一頁 → Primary Certificate（App Certificate）"
 put_secret CWA_KEY             "天氣（選用）。中央氣象署氣象資料開放平臺 https://opendata.cwa.gov.tw → 右上角登入／加入會員（免費）→ 會員資訊 → 取得授權碼"
+put_secret CHAT_SHEET_ID       "對話紀錄試算表（選用）。打開試算表，網址 /d/ 和 /edit 中間那一長串就是 ID（試算表要先分享給下面檢查結果顯示的服務帳戶 Email，權限「編輯者」）"
 
 # ------------------------------------------------------------------ 5. 檢查
 step "5/5 檢查"
@@ -157,7 +158,12 @@ done
 if echo "$HEALTH" | grep -q '"firestore":"ok"'; then ok "後端活著，也連得上資料庫：$WORKER_URL"; else warn "後端檢查沒過，回應：$HEALTH"; fi
 echo "$HEALTH" | node -e '
 let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
-  try { for (const [k, v] of Object.entries(JSON.parse(s).secrets || {})) console.log(`  ${v ? "✔" : "✘ 尚未設定"}  ${k}`); } catch {}
+  try {
+    const j = JSON.parse(s);
+    for (const [k, v] of Object.entries(j.secrets || {})) console.log(`  ${v ? "✔" : "✘ 尚未設定"}  ${k}`);
+    if (j.chatSheet) console.log(`  對話紀錄試算表：${j.chatSheet === "ok" ? "✔ 可以寫入" : "✘ " + j.chatSheet}`);
+    if (j.serviceAccount) console.log(`  服務帳戶 Email（分享試算表給它）：${j.serviceAccount}`);
+  } catch {}
 });'
 WEB=$(curl -s -o /dev/null -w "%{http_code}" -m 15 "$WEB_URL/" || true)
 [ "$WEB" = "200" ] && ok "守護中心網頁：$WEB_URL" || warn "守護中心網頁回應 ${WEB}：$WEB_URL"

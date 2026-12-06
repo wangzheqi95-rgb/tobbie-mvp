@@ -43,6 +43,8 @@ class Prefs(ctx: Context) {
     var city: String by str("city", "臺北市")                    // 所在縣市（問天氣用）
     var remindersJson: String by str("reminders", "[]")        // 提醒（吃藥、看醫生…），只存在這支手機
     var remindersFiredJson: String by str("remindersFired", "{}") // 每則提醒上次提醒的日期
+    var remindersPendingJson: String by str("remindersPending", "[]") // 還沒傳到雲端的提醒變動（沒網路時先存著）
+    var remindersMigrated: Boolean by bool("remindersMigrated", false) // 手機上的舊提醒已經傳上雲端
     var contactsJson: String by str("contacts", "[]")          // 家人電話（後端心跳帶來；辨認來電是誰）
 
     // ---- 小工具：用屬性代理讀寫 SharedPreferences

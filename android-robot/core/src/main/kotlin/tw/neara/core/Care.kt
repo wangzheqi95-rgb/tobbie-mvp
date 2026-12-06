@@ -23,7 +23,7 @@ object Replies {
     val OK_WORDS = listOf("沒事", "我很好", "還好", "不用", "沒關係", "我沒事", "OK", "ok", "好得很")
     val HELP_WORDS = listOf("救命", "幫忙", "幫我", "好痛", "很痛", "不好", "起不來", "救護車")
     val EMERGENCY_WORDS = listOf("救命", "跌倒", "好痛", "很痛", "起不來", "救護車", "胸口痛", "頭好暈", "喘不過氣")
-    val BYE_WORDS = listOf("掰掰", "拜拜", "再見", "不聊了", "先這樣", "我要睡了")
+    val BYE_WORDS = listOf("掰掰", "拜拜", "再見", "不聊", "不要聊", "不想聊", "結束", "先這樣", "我要睡了", "去忙", "晚安", "好了好了")
 
     fun classify(text: String?): Answer {
         if (text.isNullOrBlank()) return Answer.NONE
@@ -57,7 +57,7 @@ object Lines {
     fun inactive2(name: String) = "${name}，聽得到我嗎？還好的話跟我說一聲就好。"
     const val INACTIVE_OK = "好～那我不吵您，記得起來走走、喝點水喔。"
     fun night(name: String) = "${name}，睡不著嗎？晚上走路小心腳步，需要的話叫我喔。"
-    const val CHAT_BYE = "好～那我們等等再聊，掰掰！"
+    const val CHAT_BYE = "好，有事再叫我。"
     val CANNED = listOf("嗯嗯，我有在聽喔。然後呢？", "這樣啊～那您現在感覺怎麼樣？", "真好～還有什麼想跟我分享的嗎？")
 
     fun systemPrompt(name: String) = """你是一台住在長輩家裡的居家陪伴機器人，正在跟「$name」聊天。

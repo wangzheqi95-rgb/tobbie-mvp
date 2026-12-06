@@ -217,6 +217,21 @@ class MainActivity : AppCompatActivity(), CareUi {
             onEmergency = { w -> runOnUiThread { care.onHeardEmergency(w) } },
             log = { log(it) }).also { it.start() }
         voice.onBusy = { b -> runOnUiThread { wake?.pause(b || care.inCall) } }
+        // 家屬在 App 改了機器人的名字（心跳同步過來）→ 換新的喚醒詞
+        lifecycleScope.launch {
+            while (true) {
+                delay(30_000)
+                val w = wake ?: continue
+                if (w.wakeWord != prefs.wakeWord) {
+                    w.close()
+                    wake = WakeListener(this@MainActivity, prefs.wakeWord,
+                        onWake = { runOnUiThread { care.onWakeWord() } },
+                        onEmergency = { e -> runOnUiThread { care.onHeardEmergency(e) } },
+                        log = { log(it) }).also { it.start(); if (care.inCall) it.pause(true) }
+                    log("機器人的名字改成「${prefs.wakeWord}」")
+                }
+            }
+        }
         lifecycleScope.launch {
             val code = cloud.ensureRegistered()
             pairingCode = code

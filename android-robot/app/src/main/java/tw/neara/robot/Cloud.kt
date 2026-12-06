@@ -50,7 +50,11 @@ class Cloud(private val prefs: Prefs, private val filesDir: File) {
     }
 
     /** 心跳結果：被遠端結案的事件、被家人按「我來處理」的事件（事件 ID → 誰）。 */
-    data class Beat(val resolved: List<String> = emptyList(), val acked: Map<String, String> = emptyMap(), val paired: Boolean? = null, val incoming: IncomingCall? = null)
+    data class Beat(
+        val resolved: List<String> = emptyList(), val acked: Map<String, String> = emptyMap(), val paired: Boolean? = null, val incoming: IncomingCall? = null,
+        /** 雲端的提醒（家屬 App 和機器人共用）；null＝連不上，或雲端還沒有提醒欄位。 */
+        val reminders: JSONArray? = null, val ok: Boolean = false,
+    )
 
     /** 撥號清單（依監護人順序）：名字＋電話。 */
     fun callList(): List<Pair<String, String>> = runCatching {
@@ -75,7 +79,11 @@ class Cloud(private val prefs: Prefs, private val filesDir: File) {
                 if (cfg.has("faceRecognition")) prefs.faceConsent = cfg.optBoolean("faceRecognition")
                 cfg.optJSONArray("people")?.let { prefs.peopleJson = it.toString() }
                 cfg.optJSONArray("contacts")?.let { prefs.contactsJson = it.toString() } // 辨認來電是哪位家人
+                // 家屬在 App 設定的所在縣市、機器人名字（會蓋過機器人設定頁）
+                cfg.optString("city").takeIf { it.isNotBlank() }?.let { prefs.city = it }
+                cfg.optString("robotName").takeIf { it.isNotBlank() }?.let { prefs.wakeWord = it }
             }
+            val cloudReminders = r.optJSONObject("config")?.optJSONArray("reminders")
             val ids = r.optJSONArray("resolvedIncidents")
             val acks = r.optJSONArray("ackedIncidents")
             Beat(
@@ -83,6 +91,7 @@ class Cloud(private val prefs: Prefs, private val filesDir: File) {
                 (0 until (acks?.length() ?: 0)).associate { acks!!.getJSONObject(it).let { o -> o.optString("id") to o.optString("by", "家人") } },
                 if (r.has("paired")) r.optBoolean("paired") else null,
                 r.optJSONObject("incomingCall")?.let { IncomingCall(it.optString("callId"), it.optString("fromName", "家人"), it.optBoolean("autoAnswer")) },
+                cloudReminders, ok = true,
             )
         }.onFailure { lastError = it.message }.getOrDefault(Beat())
     }
@@ -177,6 +186,13 @@ class Cloud(private val prefs: Prefs, private val filesDir: File) {
                 r.optString("reply").ifBlank { null }?.let { ChatReply(it, r.optJSONObject("action")) }
             } else if (prefs.geminiKey.isNotBlank()) gemini(name, history)?.let { ChatReply(it) } else null
         }.onFailure { lastError = it.message }.getOrNull()
+    }
+
+    /** 把提醒的變動（新增、取消、刪除）傳上雲端；成功回傳雲端最新的整份提醒。 */
+    suspend fun postReminders(ops: JSONArray): JSONArray? = withContext(Dispatchers.IO) {
+        if (!enabled || prefs.deviceKey == null) return@withContext null
+        runCatching { req("POST", "/api/device/reminders", JSONObject().put("ops", ops).toString()).optJSONArray("reminders") }
+            .onFailure { lastError = it.message }.getOrNull()
     }
 
     /** 長輩說好之後，把話傳到家人的 LINE。 */

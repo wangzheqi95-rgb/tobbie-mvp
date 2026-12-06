@@ -67,6 +67,12 @@ async function register(deps, body) {
 
 const configOf = (d) => ({
   elderName: d.elderName || "", profile: d.profile || "", settings: d.settings || {},
+  // 家屬在 App 設定的（沒設過就不帶，機器人沿用自己設定頁的）
+  ...(d.city ? { city: d.city } : {}),
+  ...(d.robotName ? { robotName: d.robotName } : {}),
+  // 提醒：雲端同一份（還沒有這個欄位＝舊機器人，機器人會把手機上的提醒傳上來）
+  ...(Array.isArray(d.reminders) ? { reminders: d.reminders } : {}),
+  chatLog: !!(d.chatLog && d.chatLog.enabled),
   // 人臉辨識：家屬同意了才能在機器人上登記臉；people＝可以登記的名字（長輩＋家人）
   faceRecognition: !!(d.faceRecognition && d.faceRecognition.enabled),
   people: [d.elderName || "長輩", ...Object.values(d.memberNames || {})].filter((x, i, a) => x && a.indexOf(x) === i).slice(0, 12),
@@ -237,12 +243,94 @@ async function chat(deps, dev, body) {
   const ctx = { now, city, contacts: contacts.map((c) => ({ name: c.name, relation: c.relation })), reminders };
   const out = await deps.chat(name, history.map((h) => ({ role: h.role === "user" ? "user" : "model", text: String(h.text || "").slice(0, 500) })), ctx);
   const r = typeof out === "string" ? { text: out, call: null } : (out || { text: "", call: null });
-  if (!r.call) return { reply: r.text || "" };
+  const lastUser = [...history].reverse().find((h) => h && h.role === "user");
+  const userText = lastUser ? String(lastUser.text || "") : "";
+  if (!r.call) {
+    if (r.text) await logChat(deps, dev, userText, r.text, null);
+    return { reply: r.text || "" };
+  }
   const res = await A.resolveCall(r.call, {
     contacts, text: r.text,
     weather: (day) => (deps.weather ? deps.weather(city, day, now) : Promise.resolve("天氣功能還沒設定好，請家人幫忙設定喔。")),
   });
+  await logChat(deps, dev, userText, res.reply, res.action ? res.action.type : r.call.name);
   return { reply: res.reply, ...(res.action ? { action: res.action } : {}) };
+}
+
+// ------------------------------------------------------------------ 提醒（雲端同一份，家屬 App 和機器人共用）
+const MAX_REMINDERS = 20;
+/** 檢查一則提醒；不合格回傳 null。 */
+function cleanReminder(r, now) {
+  if (!r || typeof r !== "object") return null;
+  const text = String(r.text || "").trim().slice(0, 30);
+  const hour = Math.trunc(Number(r.hour)), minute = Math.trunc(Number(r.minute));
+  if (!text || !(hour >= 0 && hour <= 23) || !(minute >= 0 && minute <= 59)) return null;
+  const repeat = r.repeat === "once" ? "once" : "daily";
+  const date = repeat === "once" && /^\d{4}-\d{2}-\d{2}$/.test(String(r.date || "")) ? r.date : null;
+  if (repeat === "once" && !date) return null;
+  const id = /^[A-Za-z0-9_-]{1,40}$/.test(String(r.id || "")) ? r.id : `r${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  return { id, text, hour, minute, repeat, date };
+}
+/** 套用一串操作：add（同 id 取代、同內容同時間不重複）、remove（照 id）、cancel（內容互相包含）。最多 20 則。 */
+function applyReminderOps(list, ops, now) {
+  let out = Array.isArray(list) ? list.slice() : [];
+  for (const op of (Array.isArray(ops) ? ops : []).slice(0, 40)) {
+    if (!op) continue;
+    if (op.op === "add") {
+      const r = cleanReminder(op.reminder, now);
+      if (!r) continue;
+      out = out.filter((x) => x.id !== r.id && !(x.text === r.text && x.hour === r.hour && x.minute === r.minute && x.repeat === r.repeat && x.date === r.date));
+      out.push(r);
+    } else if (op.op === "remove") {
+      out = out.filter((x) => x.id !== op.id);
+    } else if (op.op === "cancel") {
+      const t = String(op.text || "").trim();
+      if (t) out = out.filter((x) => !(x.text.includes(t) || t.includes(x.text)));
+    }
+  }
+  return out.slice(-MAX_REMINDERS);
+}
+/** 機器人送來的提醒變動（長輩用說的新增、取消；沒網路時存著，連上再送）。 */
+async function postReminders(deps, dev, body) {
+  const fresh = await dev.ref.get();
+  const reminders = applyReminderOps(fresh.data().reminders, body.ops, deps.now());
+  await dev.ref.update({ reminders });
+  return { reminders };
+}
+/** 家屬 App 新增或刪除提醒。data = { deviceId, add?: {text, hour, minute, repeat, date?}, remove?: id } */
+async function updateReminders(deps, uid, data) {
+  const user = await userOf(deps, uid);
+  const dref = deps.db.collection("devices").doc(String(data.deviceId || ""));
+  const d = await dref.get();
+  if (!d.exists || !C.canSeeDevice(user, d.data())) throw new HttpError(403, "沒有權限");
+  const ops = [];
+  if (data.add) {
+    if (!cleanReminder(data.add, deps.now())) throw new HttpError(400, "提醒的內容或時間不對");
+    ops.push({ op: "add", reminder: { ...data.add, id: undefined } });
+  }
+  if (data.remove) ops.push({ op: "remove", id: String(data.remove) });
+  const reminders = applyReminderOps(d.data().reminders, ops, deps.now());
+  await dref.update({ reminders });
+  await audit(deps, uid, "updateReminders", { deviceId: dref.id, add: !!data.add, remove: !!data.remove });
+  return { reminders };
+}
+
+// ------------------------------------------------------------------ 對話紀錄（家屬同意才記）
+/**
+ * 記下一輪對話：存在 devices/{id}/chats（家屬 App 看，90 天後刪除），也寫一列到團隊的 Google 試算表（找優化方向）。
+ * 只記經過 AI 的對話；寫入失敗不影響聊天。
+ */
+async function logChat(deps, dev, user, reply, actionType) {
+  if (!(dev.data.chatLog && dev.data.chatLog.enabled) || !user) return;
+  const t = deps.now();
+  try {
+    await dev.ref.collection("chats").doc().set({ t, user: user.slice(0, 500), reply: reply.slice(0, 500), action: actionType || null });
+  } catch (e) { console.warn("chat log failed", e.message); }
+  if (deps.sheetAppend) {
+    try {
+      await deps.sheetAppend([A.taipeiNow(t).text.replace(/，農曆.*$/, ""), dev.data.elderName || "", dev.id.slice(-6), user, reply, actionType || ""]);
+    } catch (e) { console.warn("sheet append failed", e.message); }
+  }
 }
 
 /** 長輩說好之後，機器人把話傳到家人的 LINE（只能傳給這台機器人的家人，而且要有綁 LINE）。 */
@@ -274,6 +362,7 @@ async function route(deps, req) {
   if (method === "PATCH" && m) return patchIncident(deps, dev, m[1], body);
   if (method === "POST" && path === "/api/device/chat") return chat(deps, dev, body);
   if (method === "POST" && path === "/api/device/line-message") return lineMessage(deps, dev, body);
+  if (method === "POST" && path === "/api/device/reminders") return postReminders(deps, dev, body);
   if (method === "POST" && path === "/api/device/health") return postHealth(deps, dev, body);
   if (method === "POST" && path === "/api/device/activity") return postActivity(deps, dev, body);
   if (method === "POST" && path === "/api/device/notice") return postNotice(deps, dev, body);
@@ -573,6 +662,18 @@ async function updateDeviceConfig(deps, uid, data) {
   if (data.elder && typeof data.elder === "object") Object.assign(patch, C.elderProfile(data.elder)); // 表單欄位會覆蓋 profile 文字
   // 人臉辨識同意：記錄誰、什麼時候同意或關閉（關閉時機器人會刪掉手機上的臉部資料）
   if (typeof data.faceRecognition === "boolean") patch.faceRecognition = { enabled: data.faceRecognition, by: uid, at: deps.now() };
+  // 對話紀錄同意：同樣記錄誰、什麼時候開關（關掉後不再記，已記的照 90 天規則刪除）
+  if (typeof data.chatLog === "boolean") patch.chatLog = { enabled: data.chatLog, by: uid, at: deps.now() };
+  if (typeof data.city === "string") {
+    const c = A.normCity(data.city);
+    if (c !== data.city.replace(/台/g, "臺").trim()) throw new HttpError(400, "不認識的縣市");
+    patch.city = c;
+  }
+  if (typeof data.robotName === "string") {
+    const n = data.robotName.trim();
+    if (!/^[\u4e00-\u9fff]{2,4}$/.test(n)) throw new HttpError(400, "機器人的名字要 2 到 4 個中文字");
+    patch.robotName = n;
+  }
   await dref.update(patch);
   await audit(deps, uid, "updateDeviceConfig", { deviceId: dref.id, fields: Object.keys(patch) });
   return { ok: true };
@@ -732,8 +833,10 @@ async function dailySummary(deps, deviceDocs) {
 }
 
 // ------------------------------------------------------------------ 每日清除過期資料
-async function purgeExpired(deps, incidentsQueryOlderThan) {
+async function purgeExpired(deps, incidentsQueryOlderThan, chatsQueryOlderThan) {
   const cutoff = C.retentionCutoff(deps.now());
+  // 對話紀錄：90 天前的刪掉（一次最多刪查到的那些，每天凌晨分批跑）
+  if (chatsQueryOlderThan) for (const c of await chatsQueryOlderThan(cutoff)) await c.ref.delete();
   const docs = await incidentsQueryOlderThan(cutoff);
   let n = 0;
   for (const d of docs) {
@@ -747,6 +850,7 @@ async function purgeExpired(deps, incidentsQueryOlderThan) {
 
 module.exports = {
   HttpError, route, authDevice, register, heartbeat, postIncident, patchIncident, chat, lineMessage, contactsOf,
+  postReminders, updateReminders, applyReminderOps,
   bindDevice, resolveIncident, updateDeviceConfig, createLineLinkCode, lineWebhook, onIncidentWritten, purgeExpired,
   startVideoCall, endVideoCall, robotCall, deleteMyAccount, sendTestAlert, postHealth, createInviteCode, updateGuardians, updateMyProfile, ackIncident, escalateDue, notifyOffline, dailySummary, notifyUsers,
 };

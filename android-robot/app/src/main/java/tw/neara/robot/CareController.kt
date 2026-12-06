@@ -530,6 +530,11 @@ class CareController(
                 ui.log(if (ok) "已傳 LINE 給 $who" else "傳 LINE 給 $who 失敗：${cloud.lastError}")
                 return say(if (ok) "傳好了，${who}會在 LINE 看到喔。" else "現在傳不出去，等一下再試試看好嗎？")
             }
+            "end" -> { // AI 判斷長輩想結束聊天（「不要再說了」這類說法）
+                say(Lines.CHAT_BYE)
+                endChat()
+                return null
+            }
             "reminder_add" -> {
                 val rem = reminders.addFrom(a)
                 ui.log("新增提醒：${ReminderBook.describe(rem)}")
@@ -558,6 +563,7 @@ class CareController(
         var lastHealth = 0L
         while (scope.isActive) {
             val beat = cloud.heartbeat(state.name, chassis.name, health.status, lastTalkAt, tracker.activity.name)
+            runCatching { reminders.sync(cloud, beat) }.onFailure { ui.log("提醒同步失敗：${it.message}") } // 家屬 App 改的提醒同步過來
             // 每小時的活動摘要：上傳失敗就留著下次再傳（最多留 2 天）
             pendingHours += tracker.drainHours()
             if (pendingHours.isNotEmpty() && cloud.postActivity(pendingHours)) pendingHours.clear()
