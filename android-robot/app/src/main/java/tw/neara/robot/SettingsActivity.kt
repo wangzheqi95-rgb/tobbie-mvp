@@ -119,7 +119,7 @@ class SettingsActivity : AppCompatActivity() {
         hint("撥號順序和電話由家屬 App 的「通知與監護人」設定，每 3 分鐘沒人接手就撥下一位。需要插 SIM 卡並允許「電話」權限。")
 
         title("緊急電話")
-        col.addView(CheckBox(this).apply {
+        CheckBox(this).apply {
             text = "允許真的撥 119（正式交給長輩使用時才打開）"
             isChecked = prefs.real119
             setOnCheckedChangeListener { box, on ->
@@ -134,7 +134,7 @@ class SettingsActivity : AppCompatActivity() {
                     .show()
             }
             col.addView(this); saves += { prefs.real119 = isChecked }
-        })
+        }
         hint("關閉時（預設）是測試模式：按「打 119」只會說「測試模式，沒有真的撥打」，並記在事件報告裡。")
 
         title("人臉辨識（認得是誰）")
