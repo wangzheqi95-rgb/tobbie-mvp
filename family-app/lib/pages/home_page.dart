@@ -205,8 +205,14 @@ class ActivityTimeline extends StatelessWidget {
         String? top(int h) {
           final m = hours['$h'] as Map?;
           if (m == null || m.isEmpty) return null;
-          final e = m.entries.reduce((a, b) => ((a.value as num) >= (b.value as num)) ? a : b);
-          return e.key as String;
+          // 不用 entries.reduce：資料庫回來的是 Map<String, dynamic>，配上這裡的 Map<dynamic, dynamic> 型別會在執行時出錯
+          String? best;
+          num most = -1;
+          m.forEach((k, v) {
+            final n = (v as num?) ?? 0;
+            if (n > most) { most = n; best = '$k'; }
+          });
+          return best;
         }
         int sum(String k) => hours.values.fold<int>(0, (n, m) => n + (((m as Map)[k] as num?)?.toInt() ?? 0));
         final active = sum('WALKING') + sum('STANDING');
