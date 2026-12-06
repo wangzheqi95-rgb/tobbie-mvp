@@ -290,6 +290,7 @@ fun main(args: Array<String>) {
     faceTests()
     assistantTests()
     s6SessionTests()
+    incidentThreadTest()
     println(if (failures == 0) "ALL PASS" else "$failures FAILED")
     if (failures > 0) kotlin.system.exitProcess(1)
 }
@@ -386,4 +387,16 @@ private fun s6SessionTests() {
     check("遙控：S6 自己離開遙控時重新進入再試", log.count { it == "app_rc_start" } == 3 && log.last() == "app_rc_move")
     s6.pause()
     check("遙控：暫停前先離開遙控", log.takeLast(2) == listOf("app_rc_end", "app_pause"))
+}
+
+// ---- 事件存檔時，鏡頭還在加骨架（不同執行緒）：不可以閃退
+private fun incidentThreadTest() {
+    val inc = Incident("NEARA-x-1", "dev", FallReason.LYING, 0L, null, "", "", 640, 480, emptyList())
+    var stop = false
+    val writer = Thread { var i = 0L; while (!stop && i < 4000) { inc.addPost(PoseFrame(i++, 80, null)); if (i % 10 == 0L) inc.say("機器人", "測試", i); if (i % 50 == 0L) Thread.yield() } }
+    writer.start()
+    var ok = true
+    try { while (writer.isAlive) inc.toJson() } catch (e: ConcurrentModificationException) { ok = false }
+    stop = true; writer.join()
+    check("事件：一邊加骨架一邊存檔不會閃退", ok && inc.post.isNotEmpty())
 }

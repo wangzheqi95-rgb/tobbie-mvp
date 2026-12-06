@@ -223,7 +223,7 @@ class CareController(
         val iter = collecting.iterator()
         while (iter.hasNext()) {
             val inc = iter.next()
-            if (t - inc.startMs <= Incident.POST_MS) inc.post += f
+            if (t - inc.startMs <= Incident.POST_MS) inc.addPost(f)
             else { iter.remove(); scope.launch { cloud.saveIncident(inc, null, false) } } // 事件後 120 秒骨架收齊再更新一次
         }
     }

@@ -36,15 +36,19 @@ class Incident(
     pre: List<PoseFrame>,
 ) : JsonWritable {
     val pre: List<PoseFrame> = pre.toList()
-    val post = mutableListOf<PoseFrame>()
-    val dialog = mutableListOf<DialogLine>()
+    // 鏡頭（主執行緒）一直加骨架、問答，同時背景在存檔上傳：讀寫都要鎖住，存檔時拿一份複本，不然會一邊加一邊讀而閃退
+    private val postFrames = mutableListOf<PoseFrame>()
+    private val dialogLines = mutableListOf<DialogLine>()
+    val post: List<PoseFrame> get() = synchronized(this) { postFrames.toList() }
+    val dialog: List<DialogLine> get() = synchronized(this) { dialogLines.toList() }
     var outcome = Outcome.PENDING
     var endMs: Long? = null
     var resolvedMs: Long? = null
     var resolvedBy: String? = null
     var snapshotPath: String? = null
 
-    fun say(who: String, text: String, now: Long) { dialog += DialogLine(now, who, text) }
+    fun say(who: String, text: String, now: Long) { synchronized(this) { dialogLines += DialogLine(now, who, text) } }
+    fun addPost(f: PoseFrame) { synchronized(this) { postFrames += f } }
 
     fun close(o: Outcome, now: Long) { outcome = o; endMs = now }
 
@@ -67,9 +71,9 @@ class Incident(
             "frameW" to frameW,
             "frameH" to frameH,
             "snapshotPath" to snapshotPath,
-            "dialog" to dialog,
+            "dialog" to dialog,   // 複本
             "pre" to pre,
-            "post" to post,
+            "post" to post,       // 複本
         )
     )
 
