@@ -5,7 +5,7 @@ import kotlin.math.abs
 /**
  * 跟著長輩移動（底盤會轉、會前進時才用）：
  *  - 人偏離畫面中間 → 轉過去，讓人回到中間（死區內不動，避免一直抖）
- *  - 人看起來太小（離太遠）→ 慢慢往前一小段；太近就不前進
+ *  - 人看起來太小（離太遠）→ 慢慢往前一小段；有點近就不前進；太近（約 1 公尺內）→ 慢慢往後退一小段
  *  - 人不見了 → 朝最後看到的那一側轉一點找人，找幾次就停
  * 只回傳「要做什麼」，真正動底盤由呼叫端做；每個動作之間至少隔 minGapMs，不會連續狂動。
  * 方向用畫面座標（0 左、1 右）；前鏡頭左右相反、底盤左右對調，由呼叫端換算。
@@ -13,12 +13,16 @@ import kotlin.math.abs
 data class FollowConfig(
     val deadZone: Double = 0.15,          // 離中間 ±15% 以內不轉
     val hfovDeg: Double = 60.0,           // 鏡頭水平視角（手機前鏡頭大約 60–70°）
-    val turnDegPerSec: Double = 60.0,     // 底盤轉速（S6 遙控 60°/秒）
+    val turnDegPerSec: Double = 90.0,     // 底盤轉速（S6 遙控 90°/秒，要跟 RoborockS6.TURN_DEG_PER_SEC 一樣）
     val minTurnMs: Int = 150, val maxTurnMs: Int = 1500,
     val farTorso: Double = 0.20,          // 軀幹（肩到髖）不到畫面高度 20% → 離超過約 2 公尺，往前（設定頁可調）
     val nearTorso: Double = 0.30,         // 超過 30% → 很近，不再前進
     val approachMs: Int = 2000,           // 每次往前 2 秒（0.15 m/s ≈ 30 公分）
-    val minGapMs: Long = 4000,            // 兩次動作至少隔 4 秒
+    val backTorso: Double = 0.40,         // 超過 40% → 太近（約 1 公尺內），往後退
+    val backMs: Int = 1500,               // 每次後退 1.5 秒（0.1 m/s ≈ 15 公分）
+    val backEnabled: Boolean = true,      // 設定頁可關
+    val turnGapMs: Long = 1500,           // 轉向：上一個動作之後至少隔 1.5 秒
+    val minGapMs: Long = 4000,            // 前進／後退：跟上一次前進／後退至少隔 4 秒
     val lostAfterMs: Long = 3000,         // 人不見 3 秒才開始找
     val searchTurnMs: Int = 800, val maxSearch: Int = 3,
 )
@@ -27,10 +31,12 @@ sealed class FollowMove {
     /** side：'L' 往畫面左邊轉、'R' 往畫面右邊轉。 */
     data class Turn(val side: Char, val ms: Int) : FollowMove()
     data class Forward(val ms: Int) : FollowMove()
+    data class Backward(val ms: Int) : FollowMove()
 }
 
 class FollowPlanner(var cfg: FollowConfig = FollowConfig()) {
-    private var lastMoveAt = 0L
+    private var lastMoveAt = 0L      // 任何動作
+    private var lastLinearAt = 0L    // 前進或後退
     private var lastSeenAt = 0L
     private var lastSide = 'L'
     private var searches = 0
@@ -45,25 +51,30 @@ class FollowPlanner(var cfg: FollowConfig = FollowConfig()) {
             lastSeenAt = now; searches = 0
             lastSide = if (px < 0.5) 'L' else 'R'
         }
-        if (now - lastMoveAt < cfg.minGapMs) return null
+        if (now - lastMoveAt < cfg.turnGapMs) return null
+        val linearOk = now - lastLinearAt >= cfg.minGapMs
         val move = when {
             px != null && abs(px - 0.5) > cfg.deadZone -> {
                 val deg = (px - 0.5) * cfg.hfovDeg
                 val ms = (abs(deg) / cfg.turnDegPerSec * 1000).toInt().coerceIn(cfg.minTurnMs, cfg.maxTurnMs)
                 FollowMove.Turn(if (px < 0.5) 'L' else 'R', ms)
             }
-            px != null && torso != null && !lying && torso < cfg.farTorso -> FollowMove.Forward(cfg.approachMs)
+            linearOk && px != null && torso != null && !lying && torso < cfg.farTorso -> FollowMove.Forward(cfg.approachMs)
+            linearOk && cfg.backEnabled && px != null && torso != null && !lying && torso > cfg.backTorso -> FollowMove.Backward(cfg.backMs)
             px == null && lastSeenAt > 0 && now - lastSeenAt >= cfg.lostAfterMs && searches < cfg.maxSearch -> {
                 searches++; FollowMove.Turn(lastSide, cfg.searchTurnMs)
             }
             else -> null
         }
-        if (move != null) lastMoveAt = now
+        if (move != null) {
+            lastMoveAt = now
+            if (move is FollowMove.Forward || move is FollowMove.Backward) lastLinearAt = now
+        }
         return move
     }
 
     /** 底盤被別的流程用了（跌倒詢問、警報），之後至少再等 minGapMs 才跟。 */
-    fun pause(now: Long) { lastMoveAt = now }
+    fun pause(now: Long) { lastMoveAt = now + cfg.minGapMs - cfg.turnGapMs; lastLinearAt = now }
 }
 
 /** 軀幹長度（肩膀中點到髖部中點）佔畫面高度的比例；看不到回傳 null。 */

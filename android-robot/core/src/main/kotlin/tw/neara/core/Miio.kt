@@ -236,7 +236,9 @@ class RoborockS6(private val send: (String, String) -> String, private val clock
     companion object {
         const val MAX_VELOCITY = 0.15
         const val MAX_DURATION_MS = 3000
-        const val TURN_DEG_PER_SEC = 60.0
+        const val TURN_DEG_PER_SEC = 90.0
+        /** 後退用慢速（後面沒有避障）。 */
+        const val BACK_VELOCITY = 0.1
         /** 跟著人走時，停下來超過 20 秒才離開遙控模式。 */
         const val IDLE_END_MS = 20_000L
     }

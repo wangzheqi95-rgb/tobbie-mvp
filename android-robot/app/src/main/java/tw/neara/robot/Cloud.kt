@@ -188,6 +188,39 @@ class Cloud(private val prefs: Prefs, private val filesDir: File) {
         }.onFailure { lastError = it.message }.getOrNull()
     }
 
+    // ---- 即時語音（Gemini Live）
+    data class LiveInfo(val token: String, val model: String, val url: String)
+
+    /** 向後端拿一張即時語音的臨時通行證（設定都鎖在裡面）。resume：接續上一段。失敗回傳 null。 */
+    suspend fun liveSession(name: String, resume: String? = null): LiveInfo? = withContext(Dispatchers.IO) {
+        if (!enabled || prefs.deviceKey == null) return@withContext null
+        runCatching {
+            val body = JSONObject().put("name", name).put("city", prefs.city).put("voice", prefs.liveVoice)
+                .put("reminders", runCatching { JSONArray(prefs.remindersJson) }.getOrDefault(JSONArray()))
+            if (resume != null) body.put("resume", resume)
+            val r = req("POST", "/api/device/live-session", body.toString())
+            LiveInfo(r.getString("token"), r.getString("model"), r.getString("url"))
+        }.onFailure { lastError = it.message }.getOrNull()
+    }
+
+    /** 即時語音中 AI 要用的功能：後端回傳要給 AI 的結果（result）和機器人要做的事（action）。 */
+    suspend fun liveTool(name: String, args: JSONObject): JSONObject? = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("name", name).put("args", args).put("city", prefs.city)
+                .put("reminders", runCatching { JSONArray(prefs.remindersJson) }.getOrDefault(JSONArray()))
+            req("POST", "/api/device/live-tool", body.toString())
+        }.onFailure { lastError = it.message }.getOrNull()
+    }
+
+    /** 即時語音的一輪逐字稿（後端看家屬有沒有同意才記）。 */
+    suspend fun liveLog(user: String, reply: String, action: String?) = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("user", user).put("reply", reply)
+            if (action != null) body.put("action", action)
+            req("POST", "/api/device/live-log", body.toString())
+        }.onFailure { lastError = it.message }
+    }
+
     /** 把提醒的變動（新增、取消、刪除）傳上雲端；成功回傳雲端最新的整份提醒。 */
     suspend fun postReminders(ops: JSONArray): JSONArray? = withContext(Dispatchers.IO) {
         if (!enabled || prefs.deviceKey == null) return@withContext null

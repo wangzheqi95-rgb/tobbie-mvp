@@ -245,8 +245,14 @@ test("對話紀錄：家屬同意才記，存資料庫＋試算表，90 天後�
   assert.equal(chats().length, n);
   // 90 天後刪除
   f.advance(91 * 24 * 3600 * 1000);
+  let sheetCutoff = null;
+  d.sheetPurge = async (c) => { sheetCutoff = c; return 3; };
   await H.purgeExpired(d, async () => [], async (cutoff) => (await d.db.collection("devices").doc(devId).collection("chats").where("t", "<", cutoff).get()).docs);
   assert.equal(chats().length, 0);
+  assert.equal(sheetCutoff, d.now() - 90 * 24 * 3600 * 1000, "試算表也用同一個 90 天期限清");
+  // 試算表清不掉（例如取消分享）也不影響資料庫照常清
+  d.sheetPurge = async () => { throw new Error("403"); };
+  await H.purgeExpired(d, async () => [], async () => []);
 });
 
 test("測試事件（暫停中或模擬跌倒）：照樣記錄，不通知任何人", async () => {
@@ -297,4 +303,71 @@ test("AI 規則：預設規則、管理員修改後馬上生效、修改紀錄�
   assert.match(prompt, /家人提醒你跟王阿嬤聊天時要注意：阿嬤聽台語比較習慣/);
   await H.updateDeviceConfig(d, "mei", { deviceId: devId, aiNotes: "x".repeat(400) });
   assert.equal(f.store.docs.get(`devices/${devId}`).aiNotes.length, 300);
+});
+
+test("即時語音：臨時通行證鎖住整份設定（規則、注意事項、安全規則、工具、聲音），金鑰不給機器人", async () => {
+  const { f, d, auth, devId } = await setup();
+  await H.updateDeviceConfig(d, "ming", { deviceId: devId, aiNotes: "阿嬤耳朵不好，講慢一點" });
+  // 沒設定 → 503，機器人改用一般聊天
+  d.liveToken = null;
+  await assert.rejects(H.route(d, req("POST", "/api/device/live-session", {}, auth)), (e) => e.status === 503);
+  const setups = [];
+  d.liveToken = async (setup) => {
+    setups.push(setup);
+    if (setup.model.endsWith(A.LIVE_MODELS[0])) throw new Error("model not found");
+    return "auth_tokens/abc";
+  };
+  const r = await H.route(d, req("POST", "/api/device/live-session", { voice: "Charon", city: "臺中市" }, auth));
+  assert.equal(r.token, "auth_tokens/abc");
+  assert.equal(r.model, A.LIVE_MODELS[1], "第一個模型不能用就換下一個");
+  assert.equal(r.voice, "Charon");
+  assert.match(r.url, /BidiGenerateContentConstrained$/);
+  assert.ok(!JSON.stringify(r).includes("GEMINI"), "回給機器人的沒有金鑰");
+  const s = setups[1];
+  const prompt = s.systemInstruction.parts[0].text;
+  assert.match(prompt, /王阿嬤/);
+  assert.match(prompt, /講慢一點/, "家人注意事項");
+  assert.match(prompt, /臺中市/);
+  assert.match(prompt, /台灣華語/, "即時語音說話方式");
+  assert.ok(prompt.trim().endsWith(require("../lib/core").SAFETY_RULES), "安全規則固定在最後");
+  assert.match(require("../lib/core").SAFETY_RULES, /回報緊急狀況/);
+  assert.equal(s.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, "Charon");
+  assert.ok(s.tools[0].functionDeclarations.some((x) => x.name === "report_emergency"));
+  assert.deepEqual(s.inputAudioTranscription, {});
+  // 不認得的聲音 → 預設；接續上一段
+  const r2 = await H.route(d, req("POST", "/api/device/live-session", { voice: "Hacker", resume: "h-123" }, auth));
+  assert.equal(r2.voice, "Aoede");
+  assert.deepEqual(setups[setups.length - 1].sessionResumption, { handle: "h-123" });
+});
+
+test("即時語音的功能：打電話、傳 LINE 要長輩說好才執行；緊急狀況直接回報；天氣、提醒照舊", async () => {
+  const { f, d, auth } = await setup();
+  f.deps.weather = async () => "臺北市今天晴天。";
+  const tool = (name, args) => H.route(d, req("POST", "/api/device/live-tool", { name, args }, auth));
+  const a = await tool("call_family", { who: "女兒" });
+  assert.ok(!a.action, "還沒確認不能打");
+  assert.match(a.result, /要打電話給小美嗎/);
+  const b = await tool("call_family", { who: "女兒", confirmed: true });
+  assert.deepEqual(b.action, { type: "call", name: "小美", phone: "0922333444" });
+  const c = await tool("send_line", { who: "兒子", message: "我晚點吃飯", confirmed: true });
+  assert.equal(c.action.type, "line");
+  assert.equal(c.action.text, "我晚點吃飯");
+  const nl = await tool("send_line", { who: "女兒", message: "嗨", confirmed: true });
+  assert.ok(!nl.action, "沒綁 LINE 不能傳");
+  const e = await tool("report_emergency", { what: "跌倒了" });
+  assert.deepEqual(e.action, { type: "emergency", what: "跌倒了" });
+  assert.equal((await tool("get_weather", { day: "today" })).result, "臺北市今天晴天。");
+  const rem = await tool("set_reminder", { text: "吃藥", hour: 8, minute: 0, repeat: "daily" });
+  assert.equal(rem.action.type, "reminder_add");
+  assert.equal((await tool("end_chat", {})).action.type, "end");
+});
+
+test("即時語音的逐字稿：家屬同意才記", async () => {
+  const { f, d, auth, devId } = await setup();
+  const chats = () => [...f.store.docs.keys()].filter((k) => k.includes("/chats/"));
+  await H.route(d, req("POST", "/api/device/live-log", { user: "今天好冷", reply: "對呀，要多穿一點喔。" }, auth));
+  assert.equal(chats().length, 0, "沒同意不記");
+  await H.updateDeviceConfig(d, "ming", { deviceId: devId, chatLog: true });
+  await H.route(d, req("POST", "/api/device/live-log", { user: "今天好冷", reply: "對呀，要多穿一點喔。", action: "get_weather" }, auth));
+  assert.equal(chats().length, 1);
 });

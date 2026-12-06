@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { handle, scheduled, makeDeps, jobsAt } from "../src/index.js";
+import { handle, scheduled, makeDeps, jobsAt, liveToken } from "../src/index.js";
 import { encodeValue, decodeValue, mergeMask, quoteField } from "../src/firestore.js";
-import { verifyIdToken } from "../src/google.js";
+import { verifyIdToken, sheetPurge, sheetRowDay } from "../src/google.js";
 import { fakeGoogle } from "./fake-google.js";
 
 const BASE = "https://neara-api.example.workers.dev";
@@ -210,4 +210,54 @@ test("守護中心網頁跨網域：自家網域放行，其他網域不給 CORS
   assert.equal(ok.headers.get("access-control-allow-origin"), "https://neara-care.web.app");
   const bad = await call("OPTIONS", "/api/app/ackIncident", undefined, { origin: "https://evil.example" });
   assert.equal(bad.headers.get("access-control-allow-origin"), null);
+});
+
+test("試算表 90 天自動刪：只刪最上面整天都過期的列，標題列不動", async () => {
+  const g = fakeGoogle();
+  const calls = [];
+  const rows = [["2026年8月1日 星期六 10:00"], ["2026年8月30日 星期日 09:00"], ["2026年9月20日 星期日 08:00"], ["2026年12月1日 星期二 08:00"]];
+  const fetchFn = async (url, init = {}) => {
+    const u = String(url);
+    if (!u.startsWith("https://sheets.googleapis.com")) return g.fetchFn(url, init);
+    calls.push({ u, body: init.body });
+    if (u.includes("fields=sheets")) return new Response(JSON.stringify({ sheets: [{ properties: { sheetId: 7, title: "工作表1" } }] }));
+    if (u.includes("/values/")) return new Response(JSON.stringify({ values: rows }));
+    if (u.endsWith(":batchUpdate")) return new Response("{}");
+    return new Response("no", { status: 404 });
+  };
+  assert.equal(sheetRowDay("2026年12月6日 星期日 20:46"), Date.UTC(2026, 11, 5, 16));
+  assert.equal(sheetRowDay("標題"), null);
+  const cutoff = Date.UTC(2026, 8, 1); // 9/1 之前的刪
+  const n = await sheetPurge(g.env, "SHEET", cutoff, fetchFn);
+  assert.equal(n, 2);
+  const del = JSON.parse(calls.find((c) => c.u.endsWith(":batchUpdate")).body).requests[0].deleteDimension.range;
+  assert.deepEqual(del, { sheetId: 7, dimension: "ROWS", startIndex: 1, endIndex: 3 });
+  // 沒有過期的就不呼叫刪除
+  calls.length = 0;
+  assert.equal(await sheetPurge(g.env, "SHEET", Date.UTC(2026, 6, 1), fetchFn), 0);
+  assert.ok(!calls.some((c) => c.u.endsWith(":batchUpdate")));
+});
+
+test("即時語音臨時通行證：金鑰放在標頭、只能用一次、會過期；第一種寫法被拒就換第二種", async () => {
+  const seen = [];
+  const mk = (statuses) => async (url, init) => {
+    seen.push({ url: String(url), headers: init.headers, body: JSON.parse(init.body) });
+    const st = statuses.shift();
+    return st === 200 ? new Response(JSON.stringify({ name: "auth_tokens/xyz" })) : new Response("bad", { status: st });
+  };
+  const setup = { model: "models/m1", generationConfig: { responseModalities: ["AUDIO"], speechConfig: { v: 1 } }, systemInstruction: { parts: [{ text: "hi" }] }, tools: [] };
+  const now = Date.UTC(2026, 11, 6, 12, 0);
+  assert.equal(await liveToken({ GEMINI_KEY: "K" }, setup, mk([200]), now), "auth_tokens/xyz");
+  assert.equal(seen[0].url, "https://generativelanguage.googleapis.com/v1beta/auth_tokens");
+  assert.equal(seen[0].headers["x-goog-api-key"], "K");
+  assert.equal(seen[0].body.uses, 1);
+  assert.equal(seen[0].body.newSessionExpireTime, "2026-12-06T12:02:00.000Z");
+  assert.deepEqual(seen[0].body.bidiGenerateContentSetup, setup);
+  seen.length = 0;
+  assert.equal(await liveToken({ GEMINI_KEY: "K" }, setup, mk([400, 200]), now), "auth_tokens/xyz");
+  assert.equal(seen[1].body.liveConnectConstraints.model, "models/m1");
+  assert.deepEqual(seen[1].body.liveConnectConstraints.config.responseModalities, ["AUDIO"]);
+  seen.length = 0;
+  await assert.rejects(liveToken({ GEMINI_KEY: "K" }, setup, mk([403]), now), /403/);
+  assert.equal(seen.length, 1, "金鑰被拒就不用再試");
 });

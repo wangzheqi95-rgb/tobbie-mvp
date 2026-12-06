@@ -15,7 +15,10 @@ data class DetectorConfig(
     val fastFallSec: Double = 4.0,     // 從直立到躺平要在 4 秒內才算「快速倒下」
     val requireFastFall: Boolean = true,
     val confirmSec: Double = 3.0,      // 躺平持續幾秒才確認
-    val minVisibility: Float = 0.3f,
+    val minVisibility: Float = 0.6f,   // 肩膀、髖部都要清楚（可信度 60%）才算人（之前 30% 會把椅子、衣服當人）
+    val confirmPersonMs: Long = 2000,  // 要先看到這個人站著或坐著穩定 2 秒，才開始判斷跌倒（東西不會「站起來」）
+    val forgetPersonMs: Long = 10_000, // 畫面中 10 秒都沒有人 → 要重新確認
+    val samePlace: Double = 0.35,      // 倒下或消失的位置要在最後站著的位置附近（畫面寬度 35% 內），避免人走掉後把旁邊的東西當成倒下
     val vanishSec: Double = 3.0,       // 往下掉後消失超過幾秒 → 主動詢問
     val dropRatio: Double = 0.08,      // 1 秒內髖部下降超過畫面 8% → 算往下掉
 )
@@ -26,6 +29,8 @@ sealed class Observation {
     data class Upright(val deg: Double, val persons: Int) : Observation()
     data class Leaning(val deg: Double, val persons: Int) : Observation()
     data class LyingSlow(val deg: Double, val sinceUprightSec: Double?) : Observation()
+    /** 看到像人的形狀，但還沒確認是人（沒看過它站著或坐著穩定幾秒），不判斷跌倒。 */
+    data class Unconfirmed(val deg: Double) : Observation()
     data class Suspect(val held: Double, val need: Double) : Observation()
     data class VanishWaiting(val gone: Double, val need: Double) : Observation()
     /** 判定跌倒（躺平確認，或往下掉後消失）。px 是長者在畫面中的水平位置（0 左、1 右）。 */
@@ -71,17 +76,26 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
     private var lastSeenMs = 0L
     private var vanishRisk = false
     private val hipTrail = ArrayDeque<Pair<Long, Double>>()
+    private var uprightStreakFrom: Long? = null
+    private var lastUprightFrameMs = 0L
+    private var lastUprightPx = 0.5
+    /** 已確認畫面裡是真的人（看過站著或坐著穩定 confirmPersonMs）。 */
+    var confirmed = false; private set
 
     fun reset() {
         lastUprightMs = 0; lyingSince = null; fastFall = false
         lastSeenMs = 0; vanishRisk = false; hipTrail.clear()
+        uprightStreakFrom = null; lastUprightFrameMs = 0; confirmed = false
     }
+
+    private fun near(px: Double) = abs(px - lastUprightPx) <= cfg.samePlace
 
     /**
      * @param armed false 時只更新內部狀態（例如正在詢問或冷卻中），不會回報 Fall。
      */
     fun update(poses: List<Pose>, nowMs: Long, aspect: Double, armed: Boolean): Observation {
         val ms = poses.mapNotNull { measure(it, aspect, cfg.minVisibility) }
+        if (confirmed && lastSeenMs > 0 && nowMs - lastSeenMs > cfg.forgetPersonMs) { confirmed = false; uprightStreakFrom = null }
         if (ms.isEmpty()) return noPerson(nowMs, armed)
 
         val primary = ms.maxByOrNull { it.deg }!!
@@ -92,18 +106,30 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
         while (hipTrail.isNotEmpty() && nowMs - hipTrail.first().first > 1500) hipTrail.removeFirst()
         val old = hipTrail.firstOrNull { nowMs - it.first >= 800 } ?: hipTrail.first()
         val dropping = primary.hipY - old.second > cfg.dropRatio
-        vanishRisk = dropping || deg > 45
-
-        if (ms.any { it.deg < cfg.uprightDeg }) {
-            lastUprightMs = nowMs
-            lastWellMs = nowMs
+        val up = ms.filter { it.deg < cfg.uprightDeg }.minByOrNull { it.deg }
+        if (up != null) {
+            // 連續看到直立（中間斷不到 0.5 秒）滿 confirmPersonMs → 確認是人
+            if (uprightStreakFrom == null || nowMs - lastUprightFrameMs > 500) uprightStreakFrom = nowMs
+            lastUprightFrameMs = nowMs
+            if (nowMs - uprightStreakFrom!! >= cfg.confirmPersonMs) confirmed = true
+            if (confirmed) {
+                lastUprightMs = nowMs
+                lastWellMs = nowMs
+                lastUprightPx = up.hipX
+            }
             if (deg < cfg.uprightDeg) { lyingSince = null; fastFall = false }
+        }
+        vanishRisk = confirmed && (dropping || deg > 45) && near(primary.hipX)
+
+        if (!confirmed) {
+            lyingSince = null; fastFall = false
+            return if (deg < cfg.uprightDeg) Observation.Upright(deg, ms.size) else Observation.Unconfirmed(deg)
         }
 
         if (deg > cfg.lyingDeg) {
             if (lyingSince == null) {
                 lyingSince = nowMs
-                fastFall = lastUprightMs > 0 && (nowMs - lastUprightMs) <= cfg.fastFallSec * 1000
+                fastFall = lastUprightMs > 0 && (nowMs - lastUprightMs) <= cfg.fastFallSec * 1000 && near(primary.hipX)
             }
             if (cfg.requireFastFall && !fastFall) {
                 return Observation.LyingSlow(deg, if (lastUprightMs > 0) (nowMs - lastUprightMs) / 1000.0 else null)
@@ -123,7 +149,7 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
         if (lastSeenMs > 0 && vanishRisk) {
             val gone = (nowMs - lastSeenMs) / 1000.0
             if (armed && gone >= cfg.vanishSec) {
-                lastSeenMs = 0; vanishRisk = false
+                lastSeenMs = 0; vanishRisk = false; confirmed = false; uprightStreakFrom = null
                 return Observation.Fall(lastPx, FallReason.VANISH)
             }
             return Observation.VanishWaiting(gone, cfg.vanishSec)

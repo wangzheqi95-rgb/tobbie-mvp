@@ -1,7 +1,9 @@
 package tw.neara.robot
 
 import android.graphics.Bitmap
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -52,6 +54,8 @@ interface CareUi {
     fun placeCall(name: String, phone: String): Boolean
     /** 後端告訴我們有沒有家人綁定（沒有的話畫面顯示配對碼）。 */
     fun paired(yes: Boolean) {}
+    /** 即時語音要用麥克風（true）／用完了（false）：離線喚醒詞要讓出麥克風。 */
+    fun micBusy(busy: Boolean) {}
 }
 
 /**
@@ -179,7 +183,7 @@ class CareController(
         frameW = w; frameH = h
         val aspect = w.toDouble() / h
         recordPose(poses, t, aspect)
-        val person = poses.firstOrNull { measure(it, aspect, 0.3f) != null }
+        val person = poses.firstOrNull { measure(it, aspect, detector.cfg.minVisibility) != null } // 跟跌倒偵測同一個門檻（60%）
         tracker.update(person, aspect, t).forEach { onTrigger(it) }
         follow(followTarget(poses), aspect, t) // 跟隨只跟看得很清楚的人（避免把東西當成人）
         if (waitUpright && t > waitUprightUntil) waitUpright = false
@@ -192,6 +196,7 @@ class CareController(
             is Observation.Leaning -> { backToMonitor(); ui.info("傾斜中（軀幹 %.0f°）".format(o.deg)) }
             is Observation.Upright -> { if (t > cooldownUntil) waitUpright = false; backToMonitor(); ui.info("${tracker.activity.label}（軀幹 %.0f°，%d 人）".format(o.deg, o.persons)) }
             Observation.NoPerson -> if (state == CareState.MONITOR) ui.info("畫面中沒有偵測到人")
+            is Observation.Unconfirmed -> { backToMonitor(); ui.info("看到像人的形狀，還沒確認是人（要先看到站著或坐著 2 秒），不判斷跌倒") }
         }
     }
 
@@ -199,7 +204,9 @@ class CareController(
     private fun follow(person: Pose?, aspect: Double, t: Long) {
         if (!prefs.follow || chassis is NoChassis || inCall || prefs.chassisPaused) return
         val far = prefs.followTorsoPct.coerceIn(5, 60) / 100.0
-        if (follower.cfg.farTorso != far) follower.cfg = FollowConfig(farTorso = far, nearTorso = maxOf(far + 0.1, 0.3))
+        val back = prefs.followBackUp
+        if (follower.cfg.farTorso != far || follower.cfg.backEnabled != back)
+            follower.cfg = FollowConfig(farTorso = far, nearTorso = maxOf(far + 0.1, 0.3), backTorso = maxOf(far + 0.15, 0.40), backEnabled = back)
         if (state !in setOf(CareState.MONITOR, CareState.COOLDOWN, CareState.CHAT)) { follower.pause(t); return }
         val m = person?.let { measure(it, aspect, 0.3f) }
         val move = follower.update(m?.hipX, person?.let { torsoRatio(it) }, tracker.activity == Activity.LYING, t) ?: return
@@ -210,6 +217,7 @@ class CareController(
                 when (move) {
                     is FollowMove.Turn -> dirFor(if (move.side == 'L') 0.0 else 1.0)?.let { chassis.turn(it, move.ms) }
                     is FollowMove.Forward -> chassis.forward(move.ms)
+                    is FollowMove.Backward -> chassis.backward(move.ms)
                 }
             } catch (e: Exception) {
                 ui.log("跟隨移動失敗：${e.message}")
@@ -494,8 +502,10 @@ class CareController(
             setState(CareState.CHAT)
             lastChatAt = now()
             ui.log("開始主動關心（$reason）")
-            val history = mutableListOf<Pair<String, String>>()
             val first = opening ?: Lines.greet(name, Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
+            // 即時語音（可以打斷）：連得上就用，連不上自動改用下面一句一句的舊方式
+            if (runLive(first)) { endChat(); return@launch }
+            val history = mutableListOf<Pair<String, String>>()
             history += "model" to first
             ui.bubble(first); voice.speak(first)
             for (turn in 0 until 6) {
@@ -563,6 +573,150 @@ class CareController(
 
     private suspend fun say(line: String): String { ui.bubble(line); voice.speak(line); return line }
 
+    // ---------------------------------------------------------------- 即時語音（Gemini Live）
+    /** MainActivity 給的：建立一條即時語音連線（要用到 Context）。 */
+    var liveFactory: ((Cloud.LiveInfo, LiveChat.Events) -> LiveChat)? = null
+    /** 現在是不是在即時語音聊天中（維護面板顯示用）。 */
+    @Volatile var liveActive = false; private set
+    private val liveLastActive = java.util.concurrent.atomic.AtomicLong(0)
+
+    private sealed class LiveEv {
+        data class Turn(val user: String, val reply: String) : LiveEv()
+        data class Tool(val name: String, val args: org.json.JSONObject, val reply: CompletableDeferred<String>) : LiveEv()
+        data class GoAway(val gen: Int) : LiveEv()
+        data class Closed(val gen: Int, val reason: String?) : LiveEv()
+    }
+
+    /**
+     * 用即時語音聊天：長輩直接說話就好，機器人說到一半也可以打斷。
+     * 回傳 false＝沒用即時語音（設定關掉、連不上、還沒設定）→ 呼叫端改用一般聊天；true＝聊完了。
+     * 這個 coroutine 被取消（例如聊天中偵測到跌倒）時，finally 會關掉連線、把麥克風還給喚醒詞。
+     */
+    private suspend fun runLive(opening: String): Boolean {
+        val factory = liveFactory ?: return false
+        if (prefs.chatMode != "live") return false
+        ui.info("連線即時語音…")
+        val info = cloud.liveSession(name) ?: run { ui.log("即時語音連不上（${cloud.lastError ?: "未知"}），改用一般聊天"); return false }
+        val ch = Channel<LiveEv>(Channel.UNLIMITED)
+        var gen = 0
+        fun events(g: Int) = object : LiveChat.Events {
+            override fun onTurn(user: String, reply: String) { ch.trySend(LiveEv.Turn(user, reply)) }
+            override fun onActivity() { liveLastActive.set(now()) }
+            override suspend fun onTool(name: String, args: org.json.JSONObject): String {
+                val d = CompletableDeferred<String>(); ch.trySend(LiveEv.Tool(name, args, d)); return d.await()
+            }
+            override fun onGoAway() { ch.trySend(LiveEv.GoAway(g)) }
+            override fun onClosed(reason: String?) { ch.trySend(LiveEv.Closed(g, reason)) }
+        }
+        var live = factory(info, events(gen))
+        ui.micBusy(true)
+        try {
+            if (!live.connect()) { ui.log("即時語音連不上，改用一般聊天"); return false }
+            liveActive = true
+            liveLastActive.set(now())
+            live.sendText("（系統訊息，不要念出來）${name}剛剛找你。請用一句很短、很親切的話開口，例如「$opening」")
+            ui.info("即時聊天中：直接說話就好，機器人說話時也可以打斷")
+            var lastTool: String? = null
+            var endingAt = 0L
+            while (true) {
+                val ev = withTimeoutOrNull(1000) { ch.receive() }
+                val t = now()
+                if (ev == null) {
+                    if (endingAt > 0 && t - endingAt > 1500 && (!live.speaking || t - endingAt > 8000)) break
+                    if (!live.speaking && t - liveLastActive.get() > LIVE_IDLE_MS) { ui.log("一陣子沒說話，結束即時聊天"); break }
+                    if (t - lastChatAt > LIVE_MAX_MS) { ui.log("聊很久了，先結束即時聊天"); break }
+                    continue
+                }
+                when (ev) {
+                    is LiveEv.Turn -> {
+                        if (ev.user.isNotBlank()) { lastTalkAt = t; ui.log("$name：${ev.user}") }
+                        if (ev.reply.isNotBlank()) ui.bubble(ev.reply)
+                        val tool = lastTool; lastTool = null
+                        scope.launch { cloud.liveLog(ev.user, ev.reply, tool) }
+                        if (endingAt > 0) endingAt = t // AI 說完再見才關
+                    }
+                    is LiveEv.Tool -> {
+                        lastTool = ev.name
+                        liveLastActive.set(t)
+                        when (val out = liveToolDo(ev.name, ev.args)) {
+                            is LiveOut.Say -> ev.reply.complete(out.result)
+                            is LiveOut.End -> { ev.reply.complete(out.result); endingAt = t; ui.log("長輩不想聊了，結束即時聊天") }
+                            is LiveOut.Emergency -> {
+                                ev.reply.complete("已經通知，機器人正在處理。")
+                                ui.log("即時聊天中聽到緊急狀況：${out.what}")
+                                live.close(); liveActive = false
+                                fall(detector.lastPx, FallReason.CHAT) // 會取消這段聊天，改走跌倒詢問
+                                return true
+                            }
+                            is LiveOut.Call -> {
+                                ev.reply.complete("好，正在幫你撥給${out.name}。")
+                                delay(2500) // 讓 AI 說完「正在撥」
+                                live.close(); liveActive = false
+                                ui.log("長輩要打電話給 ${out.name}")
+                                endChat()
+                                if (!ui.placeCall(out.name, out.phone)) say("現在打不出去，可能沒有電話卡，請家人幫忙看看喔。")
+                                return true
+                            }
+                        }
+                    }
+                    is LiveEv.GoAway -> if (ev.gen == gen) {
+                        // 一段連線約 10 分鐘，Google 提早通知：拿接續代碼換一條新連線，長輩感覺不出來
+                        val handle = live.resumeHandle
+                        val next = handle?.let { cloud.liveSession(name, it) }
+                        gen++
+                        live.close()
+                        if (next == null) { ui.log("即時語音無法接續，結束聊天"); break }
+                        live = factory(next, events(gen))
+                        if (!live.connect()) { ui.log("即時語音接續失敗，結束聊天"); break }
+                        ui.log("即時語音已接續")
+                    }
+                    is LiveEv.Closed -> if (ev.gen == gen) {
+                        ui.log("即時語音結束${ev.reason?.let { "：$it" } ?: ""}")
+                        break
+                    }
+                }
+            }
+            return true
+        } finally {
+            live.close()
+            liveActive = false
+            ui.micBusy(false)
+        }
+    }
+
+    private sealed class LiveOut {
+        data class Say(val result: String) : LiveOut()
+        data class End(val result: String) : LiveOut()
+        data class Emergency(val what: String) : LiveOut()
+        data class Call(val name: String, val phone: String) : LiveOut()
+    }
+
+    /** 即時語音中 AI 要用的功能：問後端（找家人、查天氣…），再由機器人執行（存提醒、傳 LINE、撥電話）。 */
+    private suspend fun liveToolDo(n: String, args: org.json.JSONObject): LiveOut {
+        if (n == "end_chat") return LiveOut.End("好，有事再叫我。")
+        if (n == "report_emergency") return LiveOut.Emergency(args.optString("what"))
+        val r = cloud.liveTool(n, args) ?: return LiveOut.Say("現在連不上網路，等一下再試試看。")
+        val result = r.optString("result")
+        val a = r.optJSONObject("action") ?: return LiveOut.Say(result)
+        return when (a.optString("type")) {
+            "call" -> LiveOut.Call(a.optString("name"), a.optString("phone"))
+            "line" -> {
+                val who = a.optString("name")
+                val ok = cloud.lineMessage(a.optString("to"), a.optString("text"))
+                ui.log(if (ok) "已傳 LINE 給 $who" else "傳 LINE 給 $who 失敗：${cloud.lastError}")
+                LiveOut.Say(if (ok) "已經傳給${who}了，他會在 LINE 看到。" else "現在傳不出去，請長輩等一下再試。")
+            }
+            "reminder_add" -> { val rem = reminders.addFrom(a); ui.log("新增提醒：${ReminderBook.describe(rem)}"); LiveOut.Say(result) }
+            "reminder_cancel" -> {
+                val t = a.optString("text"); val k = reminders.cancel(t); ui.log("取消提醒「$t」：$k 則")
+                LiveOut.Say(if (k > 0) result else "沒有找到「$t」的提醒。")
+            }
+            "end" -> LiveOut.End(result)
+            "emergency" -> LiveOut.Emergency(a.optString("what"))
+            else -> LiveOut.Say(result)
+        }
+    }
+
     private fun endChat() {
         if (state == CareState.CHAT) setState(CareState.MONITOR)
         lastChatAt = now(); ui.bubble(null)
@@ -606,5 +760,10 @@ class CareController(
         return ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.JPEG, 70, it) }.toByteArray()
     }
 
-    companion object { const val TAG = "Neara" }
+    companion object {
+        const val TAG = "Neara"
+        /** 即時語音：兩邊都沒說話 25 秒就結束；一次最長 20 分鐘。 */
+        const val LIVE_IDLE_MS = 25_000L
+        const val LIVE_MAX_MS = 20 * 60_000L
+    }
 }

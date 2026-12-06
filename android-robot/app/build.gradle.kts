@@ -59,6 +59,7 @@ dependencies {
     implementation(platform("com.google.firebase:firebase-bom:33.5.1"))
     implementation("com.google.firebase:firebase-messaging")             // 視訊來電響鈴
     implementation("io.agora.rtc:full-sdk:4.3.2")                         // 視訊通話（Agora）
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")                  // 即時語音（Gemini Live）用的 WebSocket
 }
 
 // 第一次建置時自動下載姿勢辨識模型（約 5.5 MB）到 assets

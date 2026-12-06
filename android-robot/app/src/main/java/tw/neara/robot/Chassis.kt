@@ -36,6 +36,8 @@ interface Chassis {
     suspend fun normal() {}
     suspend fun turn(dir: Char, ms: Int)
     suspend fun forward(ms: Int) {}
+    /** 慢慢往後退（長輩太近時）。注意：S6 遙控後退時不會避障。 */
+    suspend fun backward(ms: Int) {}
     suspend fun stop() {}
     suspend fun dock() {}
     /** 底盤本身的語音音量（S6 才有）；null＝沒有這個功能。 */
@@ -44,6 +46,8 @@ interface Chassis {
     /** 馬上結束遙控（暫停時用）。 */
     suspend fun endRemote() {}
     fun close() {}
+    /** 關掉連線，並把底盤語音音量調回 volume（App 關閉時用）。 */
+    fun closeAndRestore(volume: Int) { close() }
 
     companion object {
         fun create(ctx: Context, prefs: Prefs): Chassis = when (prefs.chassis) {
@@ -73,6 +77,10 @@ class S6Chassis(ip: String, tokenHex: String) : Chassis {
         schedule(object : java.util.TimerTask() { override fun run() { runCatching { s6.endRcIfIdle() } } }, 5_000L, 5_000L)
     }
     override fun close() { idleTimer.cancel(); runCatching { Thread { runCatching { s6.endRc() } }.start() } }
+    override fun closeAndRestore(volume: Int) {
+        idleTimer.cancel()
+        runCatching { Thread { runCatching { s6.endRc() }; runCatching { s6.setSoundVolume(volume) } }.start() }
+    }
 
     override suspend fun connect() { io { s6.status() } }
     override suspend fun turn(dir: Char, ms: Int) {
@@ -80,6 +88,7 @@ class S6Chassis(ip: String, tokenHex: String) : Chassis {
         io { s6.remoteMove(sign * RoborockS6.TURN_DEG_PER_SEC, 0.0, ms) }
     }
     override suspend fun forward(ms: Int) { io { s6.remoteMove(0.0, RoborockS6.MAX_VELOCITY, ms) } } // 0.15 m/s
+    override suspend fun backward(ms: Int) { io { s6.remoteMove(0.0, -RoborockS6.BACK_VELOCITY, ms) } } // 0.1 m/s
     override suspend fun volume(): Int? = io { s6.soundVolume() }
     override suspend fun setVolume(v: Int) { io { s6.setSoundVolume(v) } }
     override suspend fun endRemote() { io { s6.endRc() } }

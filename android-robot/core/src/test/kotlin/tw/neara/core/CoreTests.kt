@@ -120,9 +120,9 @@ private fun followTests() {
         val f = FollowPlanner()
         check("人在中間 → 不動", f.update(0.52, 0.2, false, 10_000) == null)
         val m = f.update(0.9, 0.2, false, 10_100)
-        check("人在右邊 → 往右轉，轉的時間跟偏移成比例", m is FollowMove.Turn && m.side == 'R' && m.ms in 300..500, "$m")
-        check("剛動過 4 秒內不再動", f.update(0.1, 0.2, false, 12_000) == null)
-        val l = f.update(0.1, 0.2, false, 14_200)
+        check("人在右邊 → 往右轉，轉的時間跟偏移成比例（90°/秒）", m is FollowMove.Turn && m.side == 'R' && m.ms in 200..350, "$m")
+        check("剛轉過 1.5 秒內不再轉", f.update(0.1, 0.2, false, 11_000) == null)
+        val l = f.update(0.1, 0.2, false, 11_700)
         check("人在左邊 → 往左轉", l is FollowMove.Turn && l.side == 'L', "$l")
     }
     run {
@@ -131,6 +131,16 @@ private fun followTests() {
         check("夠近就不前進", f.update(0.5, 0.35, false, 20_000) == null)
         check("躺著不靠近", FollowPlanner().update(0.5, 0.05, true, 10_000) == null)
         check("約 2 公尺（軀幹 18%）→ 往前", FollowPlanner().update(0.5, 0.18, false, 10_000) is FollowMove.Forward)
+    }
+    run {
+        val f = FollowPlanner()
+        check("太近（軀幹 45%）→ 往後退", f.update(0.5, 0.45, false, 10_000) is FollowMove.Backward)
+        check("後退後 4 秒內不再前後移動", f.update(0.5, 0.45, false, 12_000) == null)
+        check("但人跑到旁邊 1.5 秒後就可以轉", f.update(0.9, 0.45, false, 12_000) is FollowMove.Turn)
+        check("4 秒後還是太近 → 再退", f.update(0.5, 0.45, false, 14_100) is FollowMove.Backward)
+        check("1～1.3 公尺（軀幹 35%）→ 不前進也不後退", FollowPlanner().update(0.5, 0.35, false, 10_000) == null)
+        check("關掉後退 → 太近也不動", FollowPlanner(FollowConfig(backEnabled = false)).update(0.5, 0.45, false, 10_000) == null)
+        check("躺著不後退", FollowPlanner().update(0.5, 0.6, true, 10_000) == null)
     }
     run {
         val clear = pose(0.30f to 0.30f, 0.30f to 0.50f)             // 軀幹 20%
@@ -205,9 +215,9 @@ fun main(args: Array<String>) {
     // ---- 規則一：快速倒下並躺 3 秒 → 跌倒
     run {
         val d = FallDetector()
-        val f = feed(d, seq(0, 2000, listOf(STAND)) + seq(2000, 6000, listOf(LIE)))
+        val f = feed(d, seq(0, 2500, listOf(STAND)) + seq(2500, 6500, listOf(LIE)))
         check("快速倒下 → Fall(LYING)", f?.reason == FallReason.LYING, "$f")
-        check("最後正常活動時間 ≈ 1900", d.lastWellMs == 1900L, "${d.lastWellMs}")
+        check("最後正常活動時間 ≈ 2400", d.lastWellMs == 2400L, "${d.lastWellMs}")
     }
     // ---- 慢慢躺下（站姿結束 10 秒後才躺）→ 不算
     run {
@@ -218,14 +228,14 @@ fun main(args: Array<String>) {
     // ---- 未啟動（armed=false）→ 不判定
     run {
         val d = FallDetector()
-        val f = feed(d, seq(0, 2000, listOf(STAND)) + seq(2000, 6000, listOf(LIE)), armed = false)
+        val f = feed(d, seq(0, 2500, listOf(STAND)) + seq(2500, 6500, listOf(LIE)), armed = false)
         check("詢問或冷卻中 → 不重複判定", f == null)
     }
     // ---- 規則二：往下掉後被遮住消失 → 跌倒
     run {
         val d = FallDetector()
         val falling = (0 until 5).map { i -> pose(0.25f to (0.30f + i * 0.08f), 0.25f to (0.60f + i * 0.06f)) }
-        val frames = seq(0, 2000, listOf(STAND)) + falling.mapIndexed { i, p -> (2000L + i * 100) to listOf(p) } + seq(2500, 7000, emptyList())
+        val frames = seq(0, 2500, listOf(STAND)) + falling.mapIndexed { i, p -> (2500L + i * 100) to listOf(p) } + seq(3000, 7500, emptyList())
         val f = feed(d, frames)
         check("往下掉後消失 3 秒 → Fall(VANISH)", f?.reason == FallReason.VANISH, "$f")
     }
@@ -238,8 +248,34 @@ fun main(args: Array<String>) {
     // ---- 鏡子倒影：一個站著、一個躺著 → 取最平躺的那個，但有人直立就不算快速倒下的起點延後
     run {
         val d = FallDetector()
-        val f = feed(d, seq(0, 2000, listOf(STAND)) + seq(2000, 6000, listOf(LIE, STAND)))
+        val f = feed(d, seq(0, 2500, listOf(STAND)) + seq(2500, 6500, listOf(LIE, STAND)))
         check("兩個人（含倒影）仍能判定躺平者", f?.reason == FallReason.LYING, "$f")
+    }
+    // ---- 把東西當成人（實機回報：沒人時一直觸發跌倒詢問）
+    run {
+        val f = feed(FallDetector(), seq(0, 10_000, listOf(LIE)))
+        check("一開始就躺著的形狀（沒看過站起來）→ 不判定", f == null, "$f")
+    }
+    run {
+        val d = FallDetector()
+        val f = feed(d, seq(0, 1000, listOf(STAND)) + seq(1000, 6000, listOf(LIE)))
+        check("只看到站著 1 秒（還沒確認是人）就躺 → 不判定", f == null, "$f")
+    }
+    run {
+        val d = FallDetector()
+        val flicker = (0 until 30).flatMap { i -> listOf((i * 200L) to listOf(LIE), (i * 200L + 100) to emptyList<Pose>()) }
+        val f = feed(d, flicker + seq(6000, 12_000, emptyList()))
+        check("忽隱忽現的躺平形狀（沒確認過是人）→ 不會判定消失", f == null, "$f")
+    }
+    run {
+        val d = FallDetector()
+        val farObject = pose(0.75f to 0.75f, 0.95f to 0.78f) // 畫面另一邊躺平的東西（例如外套）
+        val f = feed(d, seq(0, 2500, listOf(STAND)) + seq(2500, 7000, listOf(farObject)))
+        check("人走掉後，畫面另一邊的東西看起來躺平 → 不判定", f == null, "$f")
+    }
+    run {
+        val blurry = pose(0.25f to 0.30f, 0.25f to 0.60f, vis = 0.5f)
+        check("可信度 50%（不到 60%）不算人", FallDetector().update(listOf(blurry), 0, ASPECT, true) == Observation.NoPerson)
     }
 
     // ---- 骨架環形緩衝

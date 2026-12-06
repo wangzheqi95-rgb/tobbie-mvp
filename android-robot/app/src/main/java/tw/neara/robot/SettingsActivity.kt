@@ -80,6 +80,12 @@ class SettingsActivity : AppCompatActivity() {
         spinner("所在縣市（問天氣用）", cities, cities.indexOf(prefs.city)) { prefs.city = cities[it] }
         text("基本資料、慣用藥物、過敏、緊急聯絡人（印在事件報告上）", { prefs.profile }, { prefs.profile = it }, lines = 4)
 
+        title("聊天")
+        val modes = listOf("live" to "即時語音（推薦）：說話自然、可以隨時打斷它", "classic" to "一句一句（舊的）：它說完你再說")
+        spinner("聊天方式（即時語音連不上時會自動改用一句一句）", modes.map { it.second }, modes.indexOfFirst { it.first == prefs.chatMode }) { prefs.chatMode = modes[it].first }
+        val voices = LiveChat.VOICES.entries.toList()
+        spinner("即時語音的聲音（存好後叫一次「${prefs.wakeWord}」聽聽看）", voices.map { "${it.value}（${it.key}）" }, voices.indexOfFirst { it.key == prefs.liveVoice }) { prefs.liveVoice = voices[it].key }
+
         title("家屬配對")
         col.addView(Button(this).apply {
             text = "產生家屬配對碼"
@@ -164,6 +170,7 @@ class SettingsActivity : AppCompatActivity() {
         num("跌倒時靠近長者（毫秒，0＝不靠近，上限 3000）", { prefs.approachMs }, { prefs.approachMs = (it.toIntOrNull() ?: 1000).coerceIn(0, 3000) })
         check("左右對調（轉錯方向時勾選）", { prefs.swapLR }, { prefs.swapLR = it })
         num("跟隨距離：長輩身體小於畫面高度幾 % 就往前（20 ≈ 2 公尺；數字越小，保持的距離越遠）", { prefs.followTorsoPct }, { prefs.followTorsoPct = (it.toIntOrNull() ?: 20).coerceIn(5, 60) })
+        check("長輩太近（約 1 公尺內）時慢慢往後退（S6 後退時不會避障，後面要淨空）", { prefs.followBackUp }, { prefs.followBackUp = it })
 
         title("跌倒偵測")
         num("躺平持續幾秒才確認", { prefs.confirmSec }, { prefs.confirmSec = it.toFloatOrNull() ?: 3f })

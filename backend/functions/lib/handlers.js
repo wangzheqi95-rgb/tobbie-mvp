@@ -231,8 +231,8 @@ async function patchIncident(deps, dev, id, body) {
  * AI 聊天＋聽懂指令（第 4 批）。機器人送來：稱呼、對話、所在縣市、手機上的提醒。
  * 回傳 { reply, action? }：action 是要機器人做的事（打電話、傳 LINE 要先問長輩；提醒直接存在手機）。
  */
-async function chat(deps, dev, body) {
-  const history = Array.isArray(body.history) ? body.history.slice(-12) : [];
+/** 聊天要用的資訊：長輩稱呼、家人、縣市、提醒、AI 規則、家人注意事項。一般聊天和即時語音共用。 */
+async function chatContext(deps, dev, body) {
   const name = String(body.name || dev.data.elderName || "您").slice(0, 20);
   const contacts = await contactsOf(deps, dev.data);
   const city = A.normCity(body.city);
@@ -244,6 +244,13 @@ async function chat(deps, dev, body) {
     now, city, contacts: contacts.map((c) => ({ name: c.name, relation: c.relation })), reminders,
     rules: await aiRulesOf(deps), notes: String(dev.data.aiNotes || "").slice(0, C.AI_NOTES_MAX),
   };
+  const weather = (day) => (deps.weather ? deps.weather(city, day, now) : Promise.resolve("天氣功能還沒設定好，請家人幫忙設定喔。"));
+  return { name, contacts, city, now, ctx, weather };
+}
+
+async function chat(deps, dev, body) {
+  const history = Array.isArray(body.history) ? body.history.slice(-12) : [];
+  const { name, contacts, ctx, weather } = await chatContext(deps, dev, body);
   const out = await deps.chat(name, history.map((h) => ({ role: h.role === "user" ? "user" : "model", text: String(h.text || "").slice(0, 500) })), ctx);
   const r = typeof out === "string" ? { text: out, call: null } : (out || { text: "", call: null });
   const lastUser = [...history].reverse().find((h) => h && h.role === "user");
@@ -252,10 +259,7 @@ async function chat(deps, dev, body) {
     if (r.text) await logChat(deps, dev, userText, r.text, null);
     return { reply: r.text || "" };
   }
-  const res = await A.resolveCall(r.call, {
-    contacts, text: r.text,
-    weather: (day) => (deps.weather ? deps.weather(city, day, now) : Promise.resolve("天氣功能還沒設定好，請家人幫忙設定喔。")),
-  });
+  const res = await A.resolveCall(r.call, { contacts, text: r.text, weather });
   await logChat(deps, dev, userText, res.reply, res.action ? res.action.type : r.call.name);
   return { reply: res.reply, ...(res.action ? { action: res.action } : {}) };
 }
@@ -380,6 +384,42 @@ async function logChat(deps, dev, user, reply, actionType) {
   }
 }
 
+// ------------------------------------------------------------------ 即時語音（Gemini Live）
+/**
+ * 開一段即時語音：後端用自己的 Gemini 金鑰換一張幾分鐘就過期、只能用一次的臨時通行證（ephemeral token），
+ * 系統提示（AI 規則、家人注意事項、固定安全規則）和工具都鎖在通行證裡，機器人只拿得到通行證、改不了設定。
+ * body.resume：接續上一段（Gemini 一段連線約 10 分鐘就要換）。
+ */
+async function liveSession(deps, dev, body) {
+  if (!deps.liveToken) throw new HttpError(503, "即時語音還沒設定");
+  const { name, ctx } = await chatContext(deps, dev, body);
+  const voice = A.LIVE_VOICES[body.voice] ? body.voice : "Aoede";
+  const handle = /^[A-Za-z0-9_\-.:/+=]{1,600}$/.test(String(body.resume || "")) ? body.resume : null;
+  let lastErr = null;
+  for (const model of deps.liveModels || A.LIVE_MODELS) {
+    try {
+      const token = await deps.liveToken(A.liveSetup({ model, name, ctx, voice, handle }));
+      return { token, model, voice, url: LIVE_WS_URL };
+    } catch (e) { lastErr = e; console.warn("live token failed", model, e.message); }
+  }
+  throw new HttpError(503, `即時語音暫時不能用：${lastErr ? lastErr.message : "沒有可用的模型"}`);
+}
+const LIVE_WS_URL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained";
+
+/** 即時語音中 AI 呼叫功能（打電話、傳 LINE、提醒、天氣…）：回傳給 AI 的結果＋機器人要做的事。 */
+async function liveTool(deps, dev, body) {
+  const call = { name: String(body.name || ""), args: body.args && typeof body.args === "object" ? body.args : {} };
+  const { contacts, weather } = await chatContext(deps, dev, body);
+  return A.resolveLiveCall(call, { contacts, text: "", weather });
+}
+
+/** 即時語音的一輪對話（逐字稿）：有同意才記，規則跟一般聊天一樣。 */
+async function liveLog(deps, dev, body) {
+  const user = String(body.user || "").trim(), reply = String(body.reply || "").trim();
+  if (user || reply) await logChat(deps, dev, user || "（沒聽清楚）", reply, body.action ? String(body.action).slice(0, 30) : null);
+  return { ok: true };
+}
+
 /** 長輩說好之後，機器人把話傳到家人的 LINE（只能傳給這台機器人的家人，而且要有綁 LINE）。 */
 async function lineMessage(deps, dev, body) {
   const to = String(body.to || "");
@@ -409,6 +449,9 @@ async function route(deps, req) {
   if (method === "PATCH" && m) return patchIncident(deps, dev, m[1], body);
   if (method === "POST" && path === "/api/device/chat") return chat(deps, dev, body);
   if (method === "POST" && path === "/api/device/line-message") return lineMessage(deps, dev, body);
+  if (method === "POST" && path === "/api/device/live-session") return liveSession(deps, dev, body);
+  if (method === "POST" && path === "/api/device/live-tool") return liveTool(deps, dev, body);
+  if (method === "POST" && path === "/api/device/live-log") return liveLog(deps, dev, body);
   if (method === "POST" && path === "/api/device/reminders") return postReminders(deps, dev, body);
   if (method === "POST" && path === "/api/device/health") return postHealth(deps, dev, body);
   if (method === "POST" && path === "/api/device/activity") return postActivity(deps, dev, body);
@@ -886,6 +929,10 @@ async function purgeExpired(deps, incidentsQueryOlderThan, chatsQueryOlderThan) 
   const cutoff = C.retentionCutoff(deps.now());
   // 對話紀錄：90 天前的刪掉（一次最多刪查到的那些，每天凌晨分批跑）
   if (chatsQueryOlderThan) for (const c of await chatsQueryOlderThan(cutoff)) await c.ref.delete();
+  // 試算表裡的對話紀錄也一樣 90 天（失敗只記錄，不影響資料庫照常清）
+  if (deps.sheetPurge) {
+    try { const k = await deps.sheetPurge(cutoff); if (k) console.log("sheet purged rows", k); } catch (e) { console.warn("sheet purge failed", e.message); }
+  }
   const docs = await incidentsQueryOlderThan(cutoff);
   let n = 0;
   for (const d of docs) {
@@ -899,6 +946,7 @@ async function purgeExpired(deps, incidentsQueryOlderThan, chatsQueryOlderThan) 
 
 module.exports = {
   HttpError, route, authDevice, register, heartbeat, postIncident, patchIncident, chat, lineMessage, contactsOf,
+  liveSession, liveTool, liveLog, LIVE_WS_URL,
   postReminders, updateReminders, applyReminderOps, getAiRules, updateAiRules, aiRulesOf,
   bindDevice, resolveIncident, updateDeviceConfig, createLineLinkCode, lineWebhook, onIncidentWritten, purgeExpired,
   startVideoCall, endVideoCall, robotCall, deleteMyAccount, sendTestAlert, postHealth, createInviteCode, updateGuardians, updateMyProfile, ackIncident, escalateDue, notifyOffline, dailySummary, notifyUsers,

@@ -14,6 +14,8 @@ class Prefs(ctx: Context) {
     var backendUrl: String by str("backendUrl", BuildConfig.DEFAULT_BACKEND_URL)
     var elderName: String by str("elderName", "阿嬤")
     var wakeWord: String by str("wakeWord", "小安")             // 叫它的名字才回應（離線辨識）
+    var chatMode: String by str("chatMode", "live")             // 聊天方式：live 即時語音（可打斷）／classic 一句一句（舊的）
+    var liveVoice: String by str("liveVoice", "Aoede")          // 即時語音的聲音（Aoede 輕快女聲／Kore 穩重女聲／Charon 沉穩男聲）
     var profile: String by str("profile", "")
     var chassis: String by str("chassis", "none")          // none / s6 / tobbie
     var s6Ip: String by str("s6Ip", "")
@@ -25,8 +27,9 @@ class Prefs(ctx: Context) {
     var swapLR: Boolean by bool("swapLR", false)
     var follow: Boolean by bool("follow", true)                // 平常跟著長輩轉向、靠近（S6；Tobbie 只轉向）
     var followTorsoPct: Int by int("followTorsoPct", 20)       // 長輩身體（軀幹）小於畫面高度幾 % 就往前（20 ≈ 2 公尺）
-    var chassisPaused: Boolean by bool("chassisPaused", false) // 暫停底盤（維護面板）：S6 不動、關掉 S6 語音；跌倒照常偵測但不通知
-    var s6SavedVolume: Int by int("s6SavedVolume", 50)         // 暫停前 S6 的語音音量（恢復時還原）
+    var followBackUp: Boolean by bool("followBackUp", true)    // 長輩太近（約 1 公尺內）時慢慢往後退
+    var chassisPaused: Boolean by bool("chassisPaused", false) // 暫停底盤（維護面板）：S6 不動；跌倒照常偵測但不通知
+    var s6SavedVolume: Int by int("s6SavedVolume", 50)         // 連上 S6 前它原本的語音音量（App 關閉時還原）
     var useFrontCamera: Boolean by bool("frontCamera2", true)  // 前鏡頭：跟表情臉同一面，看著長輩（換過 key，舊設定一律改成前鏡頭）
     var confirmSec: Float by float("confirmSec", 3f)
     var requireFastFall: Boolean by bool("fastFall", true)

@@ -244,4 +244,65 @@ async function resolveCall(call, { contacts, text, weather }) {
   }
 }
 
-module.exports = { taipeiNow, lunarDay, TOOLS, assistantPrompt, geminiAssist, weatherText, normCity, CITIES, findContact, resolveCall, nextDate };
+// ------------------------------------------------------------------ 即時語音（Gemini Live）
+/** 即時語音預設用的模型（依序試，第一個能用的）。部署時可用 LIVE_MODEL 指定。 */
+const LIVE_MODELS = ["gemini-3.1-flash-live-preview", "gemini-2.5-flash-native-audio-preview-12-2025"];
+/** 給長輩挑的聲音（Gemini 內建聲音的名字）。 */
+const LIVE_VOICES = { Aoede: "輕快女聲", Kore: "穩重女聲", Charon: "沉穩男聲" };
+
+/** 即時語音的工具：跟一般聊天一樣，另外加「回報緊急狀況」；打電話、傳 LINE 要長輩說好才帶 confirmed。 */
+const LIVE_TOOLS = [{
+  functionDeclarations: [
+    ...TOOLS[0].functionDeclarations.map((f) => (f.name === "call_family" || f.name === "send_line")
+      ? { ...f, parameters: { ...f.parameters, properties: { ...f.parameters.properties, confirmed: { type: "BOOLEAN", description: "長輩已經親口說好（確認過）才填 true" } } } }
+      : f),
+    {
+      name: "report_emergency",
+      description: "回報緊急狀況：長輩說救命、跌倒了、好痛、起不來、喘不過氣、很不舒服。立刻呼叫，不要先問。",
+      parameters: { type: "OBJECT", properties: { what: { type: "STRING", description: "長輩說了什麼（簡短）" } } },
+    },
+  ],
+}];
+
+const LIVE_STYLE = `這是即時語音對話：你說的話會直接念出來。請說台灣華語、用台灣的用詞，口氣溫暖、慢一點，每次只說一兩句。
+長輩隨時可能打斷你，被打斷就停下來聽他說。不要念出符號、網址或英文縮寫。
+要打電話或傳 LINE：先用一句話跟長輩確認（例如「要打給小美嗎？」），長輩說好，才用 confirmed=true 呼叫功能。
+長輩說不聊了、要去忙、晚安，就呼叫「結束聊天」。`;
+
+/** 即時語音的系統提示＝一般聊天的提示（AI 規則、家人注意事項、安全規則都在）＋即時語音的說話方式（放在安全規則前面）。 */
+function livePrompt(name, ctx) {
+  const base = assistantPrompt(name, ctx);
+  return base.slice(0, base.length - C.SAFETY_RULES.length) + LIVE_STYLE + "\n" + C.SAFETY_RULES;
+}
+
+/** 即時語音的完整設定（鎖在臨時通行證裡，機器人改不了）。 */
+function liveSetup({ model, name, ctx, voice, handle }) {
+  return {
+    model: `models/${model}`,
+    generationConfig: {
+      responseModalities: ["AUDIO"],
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: LIVE_VOICES[voice] ? voice : "Aoede" } } },
+    },
+    systemInstruction: { parts: [{ text: livePrompt(name, ctx) }] },
+    tools: LIVE_TOOLS,
+    inputAudioTranscription: {},
+    outputAudioTranscription: {},
+    sessionResumption: handle ? { handle } : {},
+  };
+}
+
+/** 即時語音的工具呼叫 → 要回給 AI 的結果（result）＋機器人要做的事（action）。 */
+async function resolveLiveCall(call, deps) {
+  const a = call.args || {};
+  if ((call.name === "call_family" || call.name === "send_line") && a.confirmed !== true) {
+    const r = await resolveCall(call, deps);
+    if (!r.action) return { result: r.reply };
+    return { result: `還沒執行。請先用一句話問長輩：「${r.reply}」長輩說好，再用 confirmed=true 呼叫一次。` };
+  }
+  if (call.name === "report_emergency") return { result: "已經通知，機器人正在處理。", action: { type: "emergency", what: String(a.what || "").slice(0, 50) } };
+  const r = await resolveCall(call, deps);
+  return { result: r.reply, ...(r.action ? { action: r.action } : {}) };
+}
+
+module.exports = { LIVE_MODELS, LIVE_VOICES, LIVE_TOOLS, livePrompt, liveSetup, resolveLiveCall,
+  taipeiNow, lunarDay, TOOLS, assistantPrompt, geminiAssist, weatherText, normCity, CITIES, findContact, resolveCall, nextDate };

@@ -257,6 +257,16 @@
                 android:textColor="#E8EAED"
                 android:textSize="14sp" />
 
+            <!-- 語音狀態：叫名字沒反應時，看這裡就知道為什麼 -->
+            <TextView
+                android:id="@+id/voiceStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="🎤 —"
+                android:textColor="#E8EAED"
+                android:textSize="14sp" />
+
             <Button
                 android:id="@+id/btnPause"
                 style="@style/Widget.MaterialComponents.Button.OutlinedButton"

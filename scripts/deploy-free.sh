@@ -163,6 +163,7 @@ let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
     for (const [k, v] of Object.entries(j.secrets || {})) console.log(`  ${v ? "✔" : "✘ 尚未設定"}  ${k}`);
     if (j.chatSheet) console.log(`  對話紀錄試算表：${j.chatSheet === "ok" ? "✔ 可以寫入" : "✘ " + j.chatSheet}`);
     if (j.serviceAccount) console.log(`  服務帳戶 Email（分享試算表給它）：${j.serviceAccount}`);
+    if (j.live) console.log(`  即時語音（Gemini Live）：${j.live.startsWith("ok") ? "✔ " + j.live : "✘ " + j.live + "（機器人會自動改用一般聊天）"}`);
   } catch {}
 });'
 WEB=$(curl -s -o /dev/null -w "%{http_code}" -m 15 "$WEB_URL/" || true)

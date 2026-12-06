@@ -77,6 +77,7 @@ class MainActivity : AppCompatActivity(), CareUi {
     private lateinit var debugPairing: TextView
     private lateinit var overlay: OverlayView
     private lateinit var chassisStatus: TextView
+    private lateinit var voiceStatus: TextView
     private lateinit var btnPause: Button
     private var chassisState = "—"
 
@@ -139,6 +140,7 @@ class MainActivity : AppCompatActivity(), CareUi {
         voice.onSpeaking = { face.talking = it }
         cloud = Cloud(prefs, filesDir)
         care = CareController(lifecycleScope, prefs, voice, cloud, this, HealthSync(this, prefs)) { analyzer?.lastBitmap }
+        care.liveFactory = { info, ev -> LiveChat(this, info, ev) }
 
         btnLeft.setOnClickListener { onFaceButton(buttonsFor(current).first) }
         btnRight.setOnClickListener { onFaceButton(buttonsFor(current).second) }
@@ -148,6 +150,7 @@ class MainActivity : AppCompatActivity(), CareUi {
         findViewById<Button>(R.id.btnTest).setOnClickListener { if (started) { debugLayer.visibility = View.GONE; care.testFall() } }
         findViewById<Button>(R.id.btnSettings).setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
         chassisStatus = findViewById(R.id.chassisStatus)
+        voiceStatus = findViewById(R.id.voiceStatus)
         btnPause = findViewById(R.id.btnPause)
         btnPause.setOnClickListener { setChassisPaused(!prefs.chassisPaused) }
 
@@ -222,7 +225,9 @@ class MainActivity : AppCompatActivity(), CareUi {
             onWake = { runOnUiThread { care.onWakeWord() } },
             onEmergency = { w -> runOnUiThread { care.onHeardEmergency(w) } },
             log = { log(it) }).also { it.start() }
-        voice.onBusy = { b -> runOnUiThread { wake?.pause(b || care.inCall) } }
+        voice.onBusy = { b -> runOnUiThread { voiceBusy = b; wake?.pause(micTaken()) } }
+        // 維護面板的語音狀態列：叫名字沒反應時，現場一看就知道為什麼
+        lifecycleScope.launch { while (true) { voiceStatus.text = "🎤 " + voiceStatusText(); delay(1000) } }
         // 家屬在 App 改了機器人的名字（心跳同步過來）→ 換新的喚醒詞
         lifecycleScope.launch {
             while (true) {
@@ -233,7 +238,7 @@ class MainActivity : AppCompatActivity(), CareUi {
                     wake = WakeListener(this@MainActivity, prefs.wakeWord,
                         onWake = { runOnUiThread { care.onWakeWord() } },
                         onEmergency = { e -> runOnUiThread { care.onHeardEmergency(e) } },
-                        log = { log(it) }).also { it.start(); if (care.inCall) it.pause(true) }
+                        log = { log(it) }).also { it.start(); if (micTaken()) it.pause(true) }
                     log("機器人的名字改成「${prefs.wakeWord}」")
                 }
             }
@@ -308,7 +313,7 @@ class MainActivity : AppCompatActivity(), CareUi {
     private fun onPhoneIdle() {
         hidePhoneRing()
         phone?.speaker(false)
-        if (videoCall == null) { care.inCall = false; wake?.pause(false) }
+        if (videoCall == null) { care.inCall = false; wake?.pause(micTaken()) }
     }
 
     // ---------------------------------------------------------------- 人臉辨識（家屬同意才啟動）
@@ -363,36 +368,52 @@ class MainActivity : AppCompatActivity(), CareUi {
             runCatching { ch.connect() }
                 .onSuccess {
                     log("${ch.name} 已連線"); showChassis("${ch.name} 已連線")
-                    if (prefs.chassisPaused) runCatching { ch.endRemote(); ch.setVolume(0) } // 重開 App 時還是暫停中
+                    muteChassis(ch)
+                    if (prefs.chassisPaused) runCatching { ch.endRemote() } // 重開 App 時還是暫停中
                 }
                 .onFailure { log("${ch.name} 連線失敗：${it.message}"); showChassis("${ch.name} 連線失敗：${it.message}") }
+        }
+    }
+
+    private fun voiceStatusText(): String {
+        val w = wake ?: return "離線語音還沒啟動"
+        w.problem?.let { return it }
+        return when {
+            w.listening -> "待命中：叫「${w.wakeWord}」就會回應"
+            care.inCall -> "忙碌：視訊／電話中，暫時不聽名字"
+            care.liveActive -> "即時聊天中（直接說話就好，不用叫名字）"
+            care.state == CareState.CHAT -> "忙碌：聊天中（機器人在說話或在聽你說）"
+            care.state in setOf(CareState.SUSPECT, CareState.NAVIGATE, CareState.CONFIRM) -> "忙碌：跌倒詢問中，暫時不聽名字"
+            care.state == CareState.ALERT -> "忙碌：警報中"
+            else -> "忙碌：機器人說話中"
         }
     }
 
     /** 維護面板固定顯示底盤狀態，加上暫停中與否。 */
     private fun showChassis(state: String) = runOnUiThread {
         chassisState = state
-        chassisStatus.text = "底盤：$state" + if (prefs.chassisPaused) "（暫停中：不動、S6 不說話、跌倒不通知家人）" else ""
+        chassisStatus.text = "底盤：$state" + if (prefs.chassisPaused) "（暫停中：不動、跌倒不通知家人）" else ""
         btnPause.text = if (prefs.chassisPaused) "恢復底盤" else "暫停底盤"
     }
 
     /**
-     * 暫停底盤（調整 App、測試時用）：S6 不動、關掉 S6 本身的語音；跌倒照常偵測，但不通知家人、不打電話。
-     * 重開 App 也維持暫停，要按「恢復底盤」才恢復（S6 音量還原成暫停前的）。
+     * 連上底盤就把 S6 本身的語音關掉（它一直報「開始遙控」很吵）；先記下原本的音量，App 關閉時還原。
+     * 讀到 0（例如上次 App 當掉沒還原）就不覆蓋記下的音量。
+     */
+    private suspend fun muteChassis(ch: Chassis) {
+        runCatching { ch.volume()?.let { if (it > 0) prefs.s6SavedVolume = it }; ch.setVolume(0) }
+            .onFailure { log("關掉 S6 語音失敗：${it.message}") }
+    }
+
+    /**
+     * 暫停底盤（調整 App、測試時用）：S6 不動；跌倒照常偵測，但不通知家人、不打電話。
+     * 重開 App 也維持暫停，要按「恢復底盤」才恢復。（S6 語音平常就是關的，不用在這裡處理。）
      */
     private fun setChassisPaused(paused: Boolean) {
         prefs.chassisPaused = paused
         val ch = care.chassis
         lifecycleScope.launch {
-            if (paused) {
-                runCatching { ch.endRemote() }
-                runCatching { ch.volume()?.let { if (it > 0) prefs.s6SavedVolume = it }; ch.setVolume(0) }
-                    .onFailure { log("關掉 S6 語音失敗：${it.message}") }
-                log("底盤已暫停")
-            } else {
-                runCatching { ch.setVolume(prefs.s6SavedVolume.coerceIn(10, 100)) }.onFailure { log("恢復 S6 音量失敗：${it.message}") }
-                log("底盤已恢復")
-            }
+            if (paused) { runCatching { ch.endRemote() }; log("底盤已暫停") } else log("底盤已恢復")
             showChassis(chassisState)
         }
     }
@@ -497,6 +518,12 @@ class MainActivity : AppCompatActivity(), CareUi {
         }
     }
 
+    /** 麥克風被占用（機器人說話或在聽、即時語音、通話中）時，離線喚醒詞要暫停。 */
+    @Volatile private var voiceBusy = false
+    @Volatile private var liveBusy = false
+    private fun micTaken() = voiceBusy || liveBusy || care.inCall
+    override fun micBusy(busy: Boolean) = runOnUiThread { liveBusy = busy; wake?.pause(micTaken()) }
+
     override fun paired(yes: Boolean) = runOnUiThread {
         if (isPaired == yes) return@runOnUiThread
         isPaired = yes
@@ -537,6 +564,7 @@ class MainActivity : AppCompatActivity(), CareUi {
         callId = c.callId; callFrom = c.fromName
         ringKind = "video"
         if (c.autoAnswer) { answer(c.callId); return } // 警報中：家人直接看到現場
+        care.interruptForPhone() // 聊天中（含即時語音）先停下來，麥克風和喇叭讓給視訊
         ringText.text = "${c.fromName}\n想跟您視訊"
         ringLayer.visibility = View.VISIBLE
         ringtone = runCatching { RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)) }.getOrNull()
@@ -581,7 +609,7 @@ class MainActivity : AppCompatActivity(), CareUi {
         analyzer?.frameTap = null
         videoCall?.leave(); videoCall = null
         care.inCall = false
-        wake?.pause(false)
+        wake?.pause(micTaken())
         callLayer.visibility = View.GONE
         callId = null
         if (notify && id != null) lifecycleScope.launch { cloud.callAction(id, "end") }
@@ -592,6 +620,7 @@ class MainActivity : AppCompatActivity(), CareUi {
         stopRinging()
         flash?.cancel()
         phone?.stop()
+        care.chassis.closeAndRestore(prefs.s6SavedVolume.coerceIn(10, 100)) // App 關閉：S6 音量還原
         care.stop(); wake?.close(); voice.shutdown(); analyzer?.close(); cameraExec.shutdown()
         super.onDestroy()
     }
@@ -599,6 +628,11 @@ class MainActivity : AppCompatActivity(), CareUi {
     /** 從設定頁回來：重新套用底盤設定。 */
     override fun onRestart() {
         super.onRestart()
-        if (started) { care.chassis.close(); connectChassis() }
+        if (started) {
+            // 換掉 S6（改成別的底盤或不用底盤）才把 S6 音量還原；還是 S6 的話新連線會再關掉
+            if (care.chassis is S6Chassis && prefs.chassis != "s6") care.chassis.closeAndRestore(prefs.s6SavedVolume.coerceIn(10, 100))
+            else care.chassis.close()
+            connectChassis()
+        }
     }
 }

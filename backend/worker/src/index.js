@@ -13,7 +13,7 @@ import H from "../../functions/lib/handlers.js";
 import C from "../../functions/lib/core.js";
 import A from "../../functions/lib/assistant.js";
 import { createDb } from "./firestore.js";
-import { accessToken, verifyIdToken, fcmSend, deleteAuthUser, serviceAccount, sheetAppend, sheetCheck } from "./google.js";
+import { accessToken, verifyIdToken, fcmSend, deleteAuthUser, serviceAccount, sheetAppend, sheetCheck, sheetPurge } from "./google.js";
 
 const INCIDENT_DOC = /^devices\/([^/]+)\/incidents\/([^/]+)$/;
 
@@ -46,6 +46,10 @@ export function makeDeps(env, fetchFn = fetch) {
     weather: (city, day, now) => A.weatherText({ key: env.CWA_KEY, fetchFn, city, day, now }),
     // 對話紀錄寫到團隊的試算表（有設 CHAT_SHEET_ID 才寫）
     sheetAppend: env.CHAT_SHEET_ID ? (row) => sheetAppend(env, env.CHAT_SHEET_ID, row, fetchFn) : null,
+    sheetPurge: env.CHAT_SHEET_ID ? (cutoff) => sheetPurge(env, env.CHAT_SHEET_ID, cutoff, fetchFn) : null,
+    // 即時語音：用 Gemini 金鑰換臨時通行證（金鑰不離開後端）
+    liveToken: env.GEMINI_KEY ? (setup) => liveToken(env, setup, fetchFn) : null,
+    liveModels: env.LIVE_MODEL ? [env.LIVE_MODEL, ...A.LIVE_MODELS.filter((m) => m !== env.LIVE_MODEL)] : A.LIVE_MODELS,
     sendPush: (tokens, msg) => sendPush(env, tokens, msg, fetchFn),
     sendLine: (to, text) => sendLine(env, to, text, fetchFn),
     sendRobotPush: (token, data) => sendRobotPush(env, token, data, fetchFn),
@@ -62,6 +66,37 @@ export function makeDeps(env, fetchFn = fetch) {
   };
   deps.db = createDb({ projectId: sa.projectId, getToken: () => accessToken(env, fetchFn), fetchFn, onWrite });
   return deps;
+}
+
+/**
+ * 換一張即時語音的臨時通行證：只能開一次連線、2 分鐘內要連上、最長 30 分鐘；設定整份鎖在通行證裡。
+ * Google 文件的寫法有兩種（REST 的 bidiGenerateContentSetup／SDK 的 liveConnectConstraints），第一種被拒絕就試第二種。
+ */
+export async function liveToken(env, setup, fetchFn = fetch, nowMs = Date.now()) {
+  const iso = (ms) => new Date(ms).toISOString();
+  const base = { uses: 1, expireTime: iso(nowMs + 30 * 60_000), newSessionExpireTime: iso(nowMs + 2 * 60_000) };
+  const { model, generationConfig, ...rest } = setup;
+  const bodies = [
+    { ...base, bidiGenerateContentSetup: setup },
+    { ...base, liveConnectConstraints: { model, config: { ...rest, responseModalities: generationConfig.responseModalities, speechConfig: generationConfig.speechConfig } } },
+  ];
+  let err = "";
+  for (const body of bodies) {
+    const r = await fetchFn("https://generativelanguage.googleapis.com/v1beta/auth_tokens", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_KEY },
+      body: JSON.stringify(body),
+    });
+    if (r.ok) {
+      const j = await r.json();
+      if (j.name) return j.name;
+      err = "回應裡沒有通行證";
+      continue;
+    }
+    err = `HTTP ${r.status} ${(await r.text()).slice(0, 160)}`;
+    if (r.status !== 400) break; // 金鑰錯、沒權限之類的，換寫法也沒用
+  }
+  throw new Error(err);
 }
 
 async function geminiChat(env, name, history, fetchFn) {
@@ -193,6 +228,8 @@ export async function handle(req, env, fetchFn = fetch) {
       // 服務帳戶的 Email（不是金鑰）：分享試算表時要用；試算表有設就順便檢查能不能寫
       const extra = { serviceAccount: serviceAccount(env).email };
       if (env.CHAT_SHEET_ID) extra.chatSheet = await sheetCheck(env, env.CHAT_SHEET_ID, fetchFn);
+      // 即時語音：試換一張臨時通行證（不會開始對話、不花錢），看金鑰和模型能不能用
+      if (env.GEMINI_KEY) extra.live = await liveCheck(env, fetchFn);
       return json({ ok: true, service: "neara", firestore: "ok", secrets: secretStatus(env), ...extra });
     } catch (e) {
       console.error("health", e && e.message);
@@ -200,6 +237,18 @@ export async function handle(req, env, fetchFn = fetch) {
     }
   }
   return json({ ok: false, error: "沒有這個路徑" }, 404);
+}
+
+async function liveCheck(env, fetchFn) {
+  const models = env.LIVE_MODEL ? [env.LIVE_MODEL, ...A.LIVE_MODELS] : A.LIVE_MODELS;
+  let last = "";
+  for (const model of models) {
+    try {
+      await liveToken(env, A.liveSetup({ model, name: "測試", ctx: { now: A.taipeiNow(Date.now()), contacts: [], reminders: [] }, voice: "Aoede" }), fetchFn);
+      return `ok（${model}）`;
+    } catch (e) { last = `${model}：${e.message}`; }
+  }
+  return `不能用：${last}`.slice(0, 300);
 }
 
 // ---------------------------------------------------------------- 排程

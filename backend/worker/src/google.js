@@ -126,6 +126,44 @@ export async function sheetAppend(env, sheetId, row, fetchFn = fetch) {
   if (!r.ok) throw new Error(`寫入試算表失敗 ${r.status} ${(await r.text()).slice(0, 200)}`);
 }
 
+/** 試算表第一欄的時間文字（例如「2026年12月6日 星期日 20:46」）→ 那一天台灣時間 0 點的毫秒；看不懂回傳 null。 */
+export function sheetRowDay(text) {
+  const m = /(\d{4})年(\d{1,2})月(\d{1,2})日/.exec(String(text || ""));
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) - 8 * 3600 * 1000 : null;
+}
+
+/**
+ * 刪掉試算表裡超過保留期限的列（每天凌晨跟資料庫一起清）。
+ * 列是照時間往下加的，所以從第 2 列（第 1 列是標題）開始，連續「整天都在 cutoff 之前」的列一次刪掉。
+ * 回傳刪了幾列。
+ */
+export async function sheetPurge(env, sheetId, cutoffMs, fetchFn = fetch) {
+  const token = await accessToken(env, fetchFn);
+  const base = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}`;
+  const meta = await fetchFn(`${base}?fields=sheets.properties(sheetId,title)`, { headers: { Authorization: `Bearer ${token}` } });
+  if (!meta.ok) throw new Error(`讀取試算表失敗 ${meta.status}`);
+  const first = ((await meta.json()).sheets || [])[0];
+  if (!first) return 0;
+  const { sheetId: tabId, title } = first.properties;
+  const r = await fetchFn(`${base}/values/${encodeURIComponent(`'${title}'!A2:A`)}`, { headers: { Authorization: `Bearer ${token}` } });
+  if (!r.ok) throw new Error(`讀取試算表失敗 ${r.status}`);
+  const rows = (await r.json()).values || [];
+  let n = 0;
+  for (const row of rows) {
+    const day = sheetRowDay(row[0]);
+    if (day === null || day + 24 * 3600 * 1000 > cutoffMs) break; // 看不懂或還在保留期內 → 停（後面的都比較新）
+    n++;
+  }
+  if (!n) return 0;
+  const d = await fetchFn(`${base}:batchUpdate`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ requests: [{ deleteDimension: { range: { sheetId: tabId, dimension: "ROWS", startIndex: 1, endIndex: 1 + n } } }] }),
+  });
+  if (!d.ok) throw new Error(`刪除試算表舊資料失敗 ${d.status}`);
+  return n;
+}
+
 /** 檢查試算表能不能寫（部署檢查用）：讀試算表名稱。回傳 "ok" 或原因。 */
 export async function sheetCheck(env, sheetId, fetchFn = fetch) {
   try {

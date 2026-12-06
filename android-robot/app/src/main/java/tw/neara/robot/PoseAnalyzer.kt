@@ -31,8 +31,8 @@ class PoseAnalyzer(ctx: Context, private val onPoses: (List<Pose>, Int, Int) -> 
             .setBaseOptions(base)
             .setRunningMode(RunningMode.LIVE_STREAM)
             .setNumPoses(2)
-            .setMinPoseDetectionConfidence(0.3f)
-            .setMinPosePresenceConfidence(0.3f)
+            .setMinPoseDetectionConfidence(0.5f) // 0.3 太寬鬆，椅子、衣服也會被當成人
+            .setMinPosePresenceConfidence(0.5f)
             .setMinTrackingConfidence(0.3f)
             .setResultListener { result, image ->
                 val poses = result.landmarks().map { lm ->

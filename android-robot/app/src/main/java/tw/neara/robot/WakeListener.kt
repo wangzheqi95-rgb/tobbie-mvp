@@ -27,6 +27,10 @@ class WakeListener(
     private var service: SpeechService? = null
     @Volatile private var paused = false
     @Volatile private var closed = false
+    /** 給維護面板的狀態列：模型還沒載好／載入失敗的原因；null＝正常。 */
+    @Volatile var problem: String? = "語音模型載入中…"; private set
+    /** 現在麥克風是不是在聽喚醒詞。 */
+    val listening: Boolean get() = service != null && !paused
 
     /** 只讓辨識器在這幾個詞裡選（其他聲音會被當成 [unk]），比較不會誤觸發。一個字一個字分開，確保都在模型的詞庫裡。 */
     private val grammar: String = (listOf(wake) + EMERGENCY).joinToString(",", "[", ",\"[unk]\"]") { w ->
@@ -35,8 +39,8 @@ class WakeListener(
 
     fun start() {
         StorageService.unpack(ctx, "model-cn", "model",
-            { m -> model = m; if (!paused) listen(); log("離線語音待命：叫「$wake」就會回應") },
-            { e -> log("離線語音模型載入失敗：${e.message}（聊天仍可按按鈕）") })
+            { m -> model = m; problem = null; if (!paused) listen(); log("離線語音待命：叫「$wake」就會回應") },
+            { e -> problem = "語音模型載入失敗：${e.message}"; log("離線語音模型載入失敗：${e.message}（聊天仍可按按鈕）") })
     }
 
     private fun listen() {
@@ -46,7 +50,7 @@ class WakeListener(
             val s = SpeechService(Recognizer(m, 16000f, grammar), 16000f)
             s.startListening(listener)
             service = s
-        }.onFailure { log("麥克風啟動失敗：${it.message}") }
+        }.onFailure { problem = "麥克風啟動失敗：${it.message}"; log("麥克風啟動失敗：${it.message}") }
     }
 
     /** true：讓出麥克風（機器人說話、聊天、視訊時）；false：繼續待命。 */
@@ -69,6 +73,8 @@ class WakeListener(
         if (json == null || paused) return
         val heard = runCatching { JSONObject(json).optString(key) }.getOrDefault("").replace(" ", "")
         if (heard.isBlank()) return
+        // 除錯用：記下聽到什麼（只在這支手機的日誌，不上傳）。只會是喚醒詞、緊急詞或 [unk]（聽不懂的聲音），不會有其他對話內容
+        android.util.Log.i(CareController.TAG, "離線語音聽到：$heard（要找「$wake」）")
         when {
             heard.contains(wake) -> onWake()
             else -> EMERGENCY.firstOrNull { heard.contains(it) }?.let { onEmergency(it) }
