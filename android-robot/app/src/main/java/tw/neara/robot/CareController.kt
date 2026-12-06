@@ -32,6 +32,9 @@ import tw.neara.core.Pose
 import tw.neara.core.PoseFrame
 import tw.neara.core.PoseRing
 import tw.neara.core.Replies
+import tw.neara.core.Confirm
+import tw.neara.core.ReminderBook
+import tw.neara.core.YesNo
 import tw.neara.core.measure
 import java.io.ByteArrayOutputStream
 import java.util.Calendar
@@ -75,6 +78,8 @@ class CareController(
     /** 跟著長輩轉向、靠近（有底盤時）。 */
     private val follower = FollowPlanner()
     @Volatile private var moving = false
+    /** 提醒（吃藥、看醫生…），存在這支手機。 */
+    val reminders = ReminderStore(prefs)
     /** 還沒上傳成功的每小時活動摘要。 */
     private val pendingHours = mutableListOf<HourSummary>()
     /** 最近認出的人（人臉辨識；家屬同意後才有）。 */
@@ -113,7 +118,50 @@ class CareController(
         detector.cfg = DetectorConfig(confirmSec = prefs.confirmSec.toDouble(), requireFastFall = prefs.requireFastFall)
         setState(CareState.MONITOR)
         scope.launch { heartbeatLoop() } // 開機不說話：平常安靜，需要時才開口
+        scope.launch { reminderLoop() }
     }
+
+    // ---------------------------------------------------------------- 提醒
+    /** 每 20 秒看一次有沒有到時間的提醒；機器人在忙（跌倒詢問、警報、通話）就晚一點再提醒（最多晚 30 分鐘）。 */
+    private suspend fun reminderLoop() {
+        while (scope.isActive) {
+            delay(20_000)
+            val t = now()
+            val due = ReminderBook.due(reminders.all(), t, reminders.fired())
+            if (due.isEmpty()) continue
+            if (state !in setOf(CareState.MONITOR, CareState.COOLDOWN) || inCall) continue
+            for (r in due) {
+                reminders.markFired(r.id, ReminderBook.taipeiDate(t))
+                val line = ReminderBook.line(name, r)
+                ui.log("提醒：${r.text}")
+                ui.bubble(line); voice.speak(line)
+                scope.launch { delay(60_000); if (state == CareState.MONITOR) ui.bubble(null) } // 字幕留一分鐘
+            }
+            reminders.cleanup(t)
+        }
+    }
+
+    // ---------------------------------------------------------------- 問「要不要」
+    /** 說一句問題，聽長輩回答好或不要；聽不懂再問一次，還是聽不懂就當作不要（不會擅自打電話、傳訊息）。 */
+    suspend fun askYesNo(question: String, sec: Int = 7): YesNo {
+        for (i in 0 until 2) {
+            val line = if (i == 0) question else "請跟我說「好」或「不要」。"
+            ui.bubble(line); voice.speak(line)
+            ui.info("聆聽中（好／不要）…")
+            val yn = Confirm.parse(voice.listen(sec, earlyStop = true).text)
+            if (yn != YesNo.UNKNOWN) return yn
+        }
+        return YesNo.UNKNOWN
+    }
+
+    /** 有電話打來：聊天中就先停下來。回傳現在適不適合問長輩要不要接（跌倒詢問、警報中不問）。 */
+    fun interruptForPhone(): Boolean {
+        if (state == CareState.CHAT) { chatJob?.cancel(); voice.cancelListening(); voice.stopSpeaking(); endChat() }
+        return state in setOf(CareState.MONITOR, CareState.COOLDOWN, CareState.SUSPECT)
+    }
+
+    /** 警報中（家人打來時直接接起來開擴音，讓家人跟長輩說話）。 */
+    val inAlert: Boolean get() = state == CareState.ALERT
 
     // ---------------------------------------------------------------- 每一幀
     /** 由相機執行緒呼叫，切回主執行緒處理。 */
@@ -447,13 +495,55 @@ class CareController(
                 if (Replies.isBye(said)) { ui.bubble(Lines.CHAT_BYE); voice.speak(Lines.CHAT_BYE); break }
                 history += "user" to said
                 ui.info("思考中…")
-                val reply = cloud.chat(name, history) ?: Lines.CANNED[turn % Lines.CANNED.size]
-                history += "model" to reply
-                ui.bubble(reply); voice.speak(reply)
+                val r = cloud.chat(name, history)
+                val reply = r?.reply ?: Lines.CANNED[turn % Lines.CANNED.size]
+                val action = r?.action
+                if (action == null) { history += "model" to reply; ui.bubble(reply); voice.speak(reply); continue }
+                // 聽懂指令：打電話、傳 LINE 先問長輩；提醒直接存（對話紀錄只記最後說的那句，AI 那邊才不會連兩句）
+                val after = doAction(action, reply) ?: return@launch // 打電話：已經結束聊天
+                history += "model" to after
             }
             endChat()
         }
     }
+
+    /**
+     * 執行 AI 判斷出來的指令。回傳說完的話（繼續聊天）；回傳 null 表示聊天已經結束（例如開始打電話）。
+     */
+    private suspend fun doAction(a: org.json.JSONObject, reply: String): String? {
+        when (a.optString("type")) {
+            "call" -> {
+                val who = a.optString("name"); val phone = a.optString("phone")
+                if (askYesNo(reply) != YesNo.YES) return say("好，那先不打了。")
+                ui.log("長輩要打電話給 $who")
+                endChat()
+                val ok = ui.placeCall(who, phone)
+                if (!ok) say("現在打不出去，可能沒有電話卡，請家人幫忙看看喔。")
+                return null
+            }
+            "line" -> {
+                val who = a.optString("name")
+                if (askYesNo(reply) != YesNo.YES) return say("好，那先不傳了。")
+                val ok = cloud.lineMessage(a.optString("to"), a.optString("text"))
+                ui.log(if (ok) "已傳 LINE 給 $who" else "傳 LINE 給 $who 失敗：${cloud.lastError}")
+                return say(if (ok) "傳好了，${who}會在 LINE 看到喔。" else "現在傳不出去，等一下再試試看好嗎？")
+            }
+            "reminder_add" -> {
+                val rem = reminders.addFrom(a)
+                ui.log("新增提醒：${ReminderBook.describe(rem)}")
+                return say(reply)
+            }
+            "reminder_cancel" -> {
+                val t = a.optString("text")
+                val n = reminders.cancel(t)
+                ui.log("取消提醒「$t」：$n 則")
+                return say(if (n > 0) reply else "我沒有找到${t}的提醒喔。")
+            }
+            else -> return say(reply)
+        }
+    }
+
+    private suspend fun say(line: String): String { ui.bubble(line); voice.speak(line); return line }
 
     private fun endChat() {
         if (state == CareState.CHAT) setState(CareState.MONITOR)

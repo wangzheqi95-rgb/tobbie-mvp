@@ -74,6 +74,7 @@ class Cloud(private val prefs: Prefs, private val filesDir: File) {
                 cfg.optJSONArray("callList")?.let { prefs.callListJson = it.toString() }
                 if (cfg.has("faceRecognition")) prefs.faceConsent = cfg.optBoolean("faceRecognition")
                 cfg.optJSONArray("people")?.let { prefs.peopleJson = it.toString() }
+                cfg.optJSONArray("contacts")?.let { prefs.contactsJson = it.toString() } // 辨認來電是哪位家人
             }
             val ids = r.optJSONArray("resolvedIncidents")
             val acks = r.optJSONArray("ackedIncidents")
@@ -159,14 +160,30 @@ class Cloud(private val prefs: Prefs, private val filesDir: File) {
         }
     }
 
-    /** AI 聊天：有後端就走後端（金鑰不在機器人上）；沒有後端才用本機設定的 Gemini 金鑰。 */
-    suspend fun chat(name: String, history: List<Pair<String, String>>): String? = withContext(Dispatchers.IO) {
+    /** AI 回覆：要說的話＋要做的事（打電話、傳 LINE、提醒；只有走後端時才有）。 */
+    data class ChatReply(val reply: String, val action: JSONObject? = null)
+
+    /**
+     * AI 聊天：有後端就走後端（金鑰不在機器人上，也聽得懂指令）；沒有後端才用本機設定的 Gemini 金鑰（只能聊天）。
+     * 會一起送所在縣市（問天氣）和手機上的提醒（「我有哪些提醒」）。
+     */
+    suspend fun chat(name: String, history: List<Pair<String, String>>): ChatReply? = withContext(Dispatchers.IO) {
         runCatching {
             if (enabled && prefs.deviceKey != null) {
                 val h = JSONArray(); history.forEach { (role, text) -> h.put(JSONObject().put("role", role).put("text", text)) }
-                req("POST", "/api/device/chat", JSONObject().put("name", name).put("history", h).toString()).optString("reply").ifBlank { null }
-            } else if (prefs.geminiKey.isNotBlank()) gemini(name, history) else null
+                val body = JSONObject().put("name", name).put("history", h).put("city", prefs.city)
+                    .put("reminders", runCatching { JSONArray(prefs.remindersJson) }.getOrDefault(JSONArray()))
+                val r = req("POST", "/api/device/chat", body.toString())
+                r.optString("reply").ifBlank { null }?.let { ChatReply(it, r.optJSONObject("action")) }
+            } else if (prefs.geminiKey.isNotBlank()) gemini(name, history)?.let { ChatReply(it) } else null
         }.onFailure { lastError = it.message }.getOrNull()
+    }
+
+    /** 長輩說好之後，把話傳到家人的 LINE。 */
+    suspend fun lineMessage(to: String, text: String): Boolean = withContext(Dispatchers.IO) {
+        if (!enabled || prefs.deviceKey == null) return@withContext false
+        runCatching { req("POST", "/api/device/line-message", JSONObject().put("to", to).put("text", text).toString()) }
+            .onFailure { lastError = it.message }.isSuccess
     }
 
     private fun gemini(name: String, history: List<Pair<String, String>>): String? {

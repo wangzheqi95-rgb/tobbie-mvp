@@ -1,0 +1,172 @@
+"use strict";
+/** 第 4 批：機器人聽懂指令（打電話、傳 LINE、提醒、天氣、時間農曆）。 */
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const H = require("../lib/handlers");
+const A = require("../lib/assistant");
+const { fakeDeps } = require("./fakes");
+
+const req = (method, path, body, auth) => ({ method, path, body, headers: auth ? { authorization: auth } : {} });
+
+/** 機器人＋兩位家人：大明（兒子，有電話、有 LINE）、小美（女兒，有電話、沒 LINE）。 */
+async function setup() {
+  const f = fakeDeps(Date.UTC(2026, 11, 6, 6, 0)); // 台灣 2026-12-06 14:00
+  const d = f.deps;
+  const devId = "dev-assist-0001";
+  const reg = await H.route(d, req("POST", "/api/device/register", { deviceId: devId }));
+  const auth = `Device ${devId}:${reg.deviceKey}`;
+  await H.bindDevice(d, "ming", { code: reg.pairingCode, relation: "兒子" });
+  const inv = await H.createInviteCode(d, "ming", { deviceId: devId });
+  await H.bindDevice(d, "mei", { code: inv.code, relation: "女兒" });
+  await H.updateMyProfile(d, "ming", { displayName: "大明", phone: "0912-345-678" });
+  await H.updateMyProfile(d, "mei", { displayName: "小美", phone: "0922333444" });
+  await d.db.collection("users").doc("ming").set({ lineUserId: "U-ming" }, { merge: true });
+  await H.updateDeviceConfig(d, "ming", { deviceId: devId, elderName: "王阿嬤" });
+  return { f, d, devId, auth };
+}
+
+/** 假的 Gemini：依最後一句話回傳工具呼叫，並記下收到的系統資訊。 */
+function fakeGemini(f, calls) {
+  f.deps.chat = async (name, history, ctx) => {
+    f.lastCtx = ctx;
+    const last = history[history.length - 1].text;
+    for (const [word, call] of calls) if (last.includes(word)) return { text: "", call };
+    return { text: `${name}好～`, call: null };
+  };
+}
+
+test("時間、農曆", () => {
+  assert.equal(A.lunarDay(1), "初一");
+  assert.equal(A.lunarDay(10), "初十");
+  assert.equal(A.lunarDay(15), "十五");
+  assert.equal(A.lunarDay(20), "二十");
+  assert.equal(A.lunarDay(28), "廿八");
+  assert.equal(A.lunarDay(30), "三十");
+  const n = A.taipeiNow(Date.UTC(2026, 11, 6, 6, 5));
+  assert.equal(n.date, "2026-12-06");
+  assert.equal(n.hour, 14);
+  assert.match(n.text, /^2026年12月6日 星期日 14:05/);
+  assert.match(n.text, /農曆十月/, "有農曆");
+  assert.equal(A.taipeiNow(Date.UTC(2026, 11, 6, 17, 0)).date, "2026-12-07", "台灣已經過午夜");
+  assert.equal(A.nextDate("2026-12-31"), "2027-01-01");
+});
+
+test("找家人：名字、稱謂、部分符合", () => {
+  const cs = [{ name: "大明", relation: "兒子" }, { name: "小美", relation: "女兒" }];
+  assert.equal(A.findContact(cs, "女兒").name, "小美");
+  assert.equal(A.findContact(cs, "小美").name, "小美");
+  assert.equal(A.findContact(cs, "我女兒").name, "小美");
+  assert.equal(A.findContact(cs, "孫子"), null);
+  assert.equal(A.normCity("台中市"), "臺中市");
+  assert.equal(A.normCity("火星"), "臺北市");
+});
+
+test("聊天：一般聊天照舊，系統資訊帶入時間、家人、提醒、縣市", async () => {
+  const { f, d, auth } = await setup();
+  fakeGemini(f, []);
+  const r = await H.route(d, req("POST", "/api/device/chat", {
+    name: "王阿嬤", city: "台中市", history: [{ role: "user", text: "今天好冷" }],
+    reminders: [{ text: "吃藥", hour: 8, minute: 0, repeat: "daily" }],
+  }, auth));
+  assert.equal(r.reply, "王阿嬤好～");
+  assert.equal(r.action, undefined);
+  assert.equal(f.lastCtx.city, "臺中市");
+  assert.deepEqual(f.lastCtx.contacts, [{ name: "大明", relation: "兒子" }, { name: "小美", relation: "女兒" }]);
+  assert.equal(f.lastCtx.reminders[0].text, "吃藥");
+  assert.match(f.lastCtx.now.text, /2026年12月6日/);
+  const prompt = A.assistantPrompt("王阿嬤", f.lastCtx);
+  assert.match(prompt, /大明（兒子）、小美（女兒）/);
+  assert.match(prompt, /每天 08:00 吃藥/);
+});
+
+test("打電話：找到家人就問要不要打；沒有電話、找不到都說清楚", async () => {
+  const { f, d, auth } = await setup();
+  fakeGemini(f, [["女兒", { name: "call_family", args: { who: "女兒" } }], ["孫子", { name: "call_family", args: { who: "孫子" } }]]);
+  const r = await H.route(d, req("POST", "/api/device/chat", { history: [{ role: "user", text: "打給女兒" }] }, auth));
+  assert.equal(r.reply, "要打電話給小美嗎？");
+  assert.deepEqual(r.action, { type: "call", name: "小美", phone: "0922333444" });
+  const r2 = await H.route(d, req("POST", "/api/device/chat", { history: [{ role: "user", text: "打給孫子" }] }, auth));
+  assert.match(r2.reply, /找不到孫子/);
+  assert.equal(r2.action, undefined);
+  await d.db.collection("users").doc("mei").set({ phone: "" }, { merge: true });
+  const r3 = await H.route(d, req("POST", "/api/device/chat", { history: [{ role: "user", text: "打給女兒" }] }, auth));
+  assert.match(r3.reply, /小美還沒有在 App 填電話/);
+});
+
+test("傳 LINE：要先確認；只能傳給有綁 LINE 的家人；確認後才真的送出", async () => {
+  const { f, d, auth } = await setup();
+  fakeGemini(f, [
+    ["兒子", { name: "send_line", args: { who: "兒子", message: "我晚點吃飯" } }],
+    ["女兒", { name: "send_line", args: { who: "女兒", message: "明天來看我" } }],
+  ]);
+  const r = await H.route(d, req("POST", "/api/device/chat", { history: [{ role: "user", text: "跟兒子說我晚點吃飯" }] }, auth));
+  assert.equal(r.reply, "要傳給大明：「我晚點吃飯」，對嗎？");
+  assert.deepEqual(r.action, { type: "line", to: "ming", name: "大明", text: "我晚點吃飯" });
+  assert.equal(f.sent.line.length, 0, "還沒確認，不會先送");
+  const r2 = await H.route(d, req("POST", "/api/device/chat", { history: [{ role: "user", text: "跟女兒說明天來看我" }] }, auth));
+  assert.match(r2.reply, /小美還沒有加 LINE 通知/);
+
+  await H.route(d, req("POST", "/api/device/line-message", { to: "ming", text: "我晚點吃飯" }, auth));
+  assert.deepEqual(f.sent.line.pop(), { to: "U-ming", text: "【王阿嬤透過 Neara 機器人傳給您】\n我晚點吃飯" });
+  await assert.rejects(H.route(d, req("POST", "/api/device/line-message", { to: "mei", text: "嗨" }, auth)), /還沒綁 LINE/);
+  await assert.rejects(H.route(d, req("POST", "/api/device/line-message", { to: "stranger", text: "嗨" }, auth)), /不是這台機器人的家人/);
+  await assert.rejects(H.route(d, req("POST", "/api/device/line-message", { to: "ming", text: "  " }, auth)), /沒有內容/);
+});
+
+test("提醒：新增、取消、時間不合理就再問", async () => {
+  const { f, d, auth } = await setup();
+  fakeGemini(f, [
+    ["不用", { name: "cancel_reminder", args: { text: "吃藥" } }],
+    ["吃藥", { name: "set_reminder", args: { text: "吃藥", hour: 8, minute: 0, repeat: "daily" } }],
+    ["醫生", { name: "set_reminder", args: { text: "看醫生", hour: 14, minute: 30, repeat: "once", date: "2026-12-07" } }],
+    ["亂", { name: "set_reminder", args: { text: "吃藥", hour: 27, minute: 0, repeat: "daily" } }],
+  ]);
+  const chat = async (t) => H.route(d, req("POST", "/api/device/chat", { history: [{ role: "user", text: t }] }, auth));
+  const r = await chat("每天早上八點提醒我吃藥");
+  assert.equal(r.reply, "好，每天早上8點提醒您吃藥。");
+  assert.deepEqual(r.action, { type: "reminder_add", text: "吃藥", hour: 8, minute: 0, repeat: "daily" });
+  const r2 = await chat("明天下午兩點半提醒我看醫生");
+  assert.equal(r2.reply, "好，那天下午2點30分提醒您看醫生。");
+  assert.deepEqual(r2.action, { type: "reminder_add", text: "看醫生", hour: 14, minute: 30, repeat: "once", date: "2026-12-07" });
+  const r3 = await chat("亂設");
+  assert.equal(r3.action, undefined);
+  const r4 = await chat("吃藥提醒不用了");
+  assert.deepEqual(r4.action, { type: "reminder_cancel", text: "吃藥" });
+});
+
+test("天氣：後端查好整理成一句話；沒設金鑰、查不到都有交代", async () => {
+  const now = A.taipeiNow(Date.UTC(2026, 11, 6, 2, 0)); // 台灣早上 10 點
+  const el = (name, vals) => ({ elementName: name, time: vals.map((v, i) => ({ startTime: ["2026-12-06 06:00:00", "2026-12-06 18:00:00", "2026-12-07 06:00:00"][i], parameter: { parameterName: v } })) });
+  const body = { records: { location: [{ locationName: "臺中市", weatherElement: [
+    el("Wx", ["多雲", "陰短暫雨", "晴時多雲"]), el("PoP", ["20", "60", "10"]), el("MinT", ["16", "15", "14"]),
+    el("MaxT", ["24", "18", "25"]), el("CI", ["舒適", "寒冷", "舒適"]),
+  ] }] } };
+  let asked = "";
+  const fetchFn = async (url) => { asked = url; return { ok: true, json: async () => body }; };
+  const t = await A.weatherText({ key: "k", fetchFn, city: "台中市", day: "today", now });
+  assert.equal(t, "臺中市今天多雲，16到24度，舒適。應該不會下雨。");
+  assert.match(decodeURIComponent(asked), /locationName=臺中市/);
+  const t2 = await A.weatherText({ key: "k", fetchFn, city: "台中市", day: "tomorrow", now });
+  assert.equal(t2, "臺中市明天晴時多雲，14到25度，舒適。應該不會下雨。");
+  body.records.location[0].weatherElement[1] = el("PoP", ["70", "60", "10"]);
+  assert.match(await A.weatherText({ key: "k", fetchFn, city: "台中市", day: "today", now }), /下雨機率70%，出門記得帶傘喔。$/);
+  assert.match(await A.weatherText({ key: "", fetchFn, city: "台中市", day: "today", now }), /還沒設定好/);
+  assert.match(await A.weatherText({ key: "k", fetchFn: async () => ({ ok: false, status: 500 }), city: "台中市", day: "today", now }), /查不到天氣/);
+
+  // 透過聊天
+  const { f, d, auth } = await setup();
+  fakeGemini(f, [["傘", { name: "get_weather", args: { day: "today" } }]]);
+  f.deps.weather = async (city, day) => `${city}${day}晴`;
+  const r = await H.route(d, req("POST", "/api/device/chat", { city: "高雄市", history: [{ role: "user", text: "要帶傘嗎" }] }, auth));
+  assert.equal(r.reply, "高雄市today晴");
+});
+
+test("心跳設定：家人電話清單（辨認來電用）", async () => {
+  const { d, auth } = await setup();
+  const b = await H.route(d, req("POST", "/api/device/heartbeat", { state: "MONITOR" }, auth));
+  assert.deepEqual(b.config.contacts, [
+    { name: "大明", relation: "兒子", phone: "0912345678" },
+    { name: "小美", relation: "女兒", phone: "0922333444" },
+  ]);
+  assert.deepEqual(b.config.callList.map((c) => c.name), ["大明", "小美"]);
+});

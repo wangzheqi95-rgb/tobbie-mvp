@@ -37,6 +37,8 @@ import kotlinx.coroutines.withContext
 import tw.neara.core.CareState
 import tw.neara.core.FaceButton
 import tw.neara.core.Mood
+import tw.neara.core.Phones
+import tw.neara.core.YesNo
 import tw.neara.core.buttonsFor
 import tw.neara.core.idleCaption
 import tw.neara.core.moodFor
@@ -90,6 +92,13 @@ class MainActivity : AppCompatActivity(), CareUi {
     private var callId: String? = null
     private var callFrom = ""
     private var ringtone: Ringtone? = null
+    /** 響鈴畫面現在是哪一種：視訊（video）或一般電話（phone）。 */
+    private var ringKind: String? = null
+
+    // 一般電話（SIM 卡）
+    private var phone: PhoneWatcher? = null
+    private var phoneAskJob: kotlinx.coroutines.Job? = null
+    private var phoneCallerKnown = false
 
     private val askPerms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         if (res[Manifest.permission.CAMERA] == true && res[Manifest.permission.RECORD_AUDIO] == true) startAll()
@@ -118,8 +127,8 @@ class MainActivity : AppCompatActivity(), CareUi {
         callLayer = findViewById(R.id.callLayer)
         ringText = findViewById(R.id.ringText)
         callText = findViewById(R.id.callText)
-        findViewById<Button>(R.id.btnAnswer).setOnClickListener { callId?.let { answer(it) } }
-        findViewById<Button>(R.id.btnDecline).setOnClickListener { decline() }
+        findViewById<Button>(R.id.btnAnswer).setOnClickListener { if (ringKind == "phone") acceptPhone(phoneCallerKnown) else callId?.let { answer(it) } }
+        findViewById<Button>(R.id.btnDecline).setOnClickListener { if (ringKind == "phone") declinePhone() else decline() }
         findViewById<Button>(R.id.btnHangup).setOnClickListener { endCall(notify = true) }
 
         prefs = Prefs(this)
@@ -148,12 +157,30 @@ class MainActivity : AppCompatActivity(), CareUi {
 
         val perms = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
         if (prefs.autoCall) perms += Manifest.permission.CALL_PHONE // 警報時用 SIM 卡撥給家人（拒絕也能照常運作）
+        // 家人來電：認出是誰（電話狀態＋通話紀錄看號碼）、幫長輩接起來（接聽電話）。拒絕也能照常運作，只是不會幫忙接
+        perms += listOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.ANSWER_PHONE_CALLS)
         if (prefs.chassis == "tobbie") {
             if (Build.VERSION.SDK_INT >= 31) perms += listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
             else perms += Manifest.permission.ACCESS_FINE_LOCATION
         }
         if (perms.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }) startAll()
         else askPerms.launch(perms.toTypedArray())
+        debugOpen(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        debugOpen(intent)
+    }
+
+    /** 只有開發版：模擬器檢查腳本用 adb 直接打開某個畫面（--es neara_open settings｜settings_advanced｜debug）。 */
+    private fun debugOpen(i: Intent?) {
+        if (!BuildConfig.DEBUG) return
+        when (i?.getStringExtra("neara_open")) {
+            "settings" -> startActivity(Intent(this, SettingsActivity::class.java))
+            "settings_advanced" -> startActivity(Intent(this, SettingsActivity::class.java).putExtra("advanced", true))
+            "debug" -> debugLayer.visibility = View.VISIBLE
+        }
     }
 
     override fun onResume() {
@@ -201,6 +228,66 @@ class MainActivity : AppCompatActivity(), CareUi {
             refreshPairing()
         }
         connectChassis()
+        phone = PhoneWatcher(this, onRinging = { onPhoneRinging(it) }, onOffhook = { onPhoneOffhook() }, onIdle = { onPhoneIdle() }).also { it.start() }
+    }
+
+    // ---------------------------------------------------------------- 一般電話（SIM 卡）來電
+    /**
+     * 有電話打來：認得的家人說「小美打電話來了，要接嗎？」；不認得的提醒小心詐騙。
+     * 長輩說「接」或按「接聽」就接起來（家人開擴音；陌生號碼不開擴音）。跌倒詢問中不打擾；警報中家人打來直接接起來開擴音。
+     */
+    private fun onPhoneRinging(number: String?) {
+        if (!started) return
+        val caller = Phones.who(number, ReminderStore.contacts(prefs))
+        log("來電：${caller?.name ?: "不在家人名單的號碼"}")
+        if (care.inAlert && caller != null) {
+            if (phone?.accept() == true) { phone?.speaker(true); log("警報中 ${caller.name} 來電，已自動接聽並開擴音") }
+            return
+        }
+        if (videoCall != null || !care.interruptForPhone()) return
+        ringKind = "phone"; phoneCallerKnown = caller != null
+        ringText.text = if (caller != null) "${caller.name}\n打電話來" else "不認識的號碼\n小心詐騙"
+        ringLayer.visibility = View.VISIBLE
+        phoneAskJob?.cancel()
+        phoneAskJob = lifecycleScope.launch {
+            val yn = care.askYesNo(Phones.ringLine(prefs.elderName.ifBlank { "您" }, caller, number), 5)
+            if (ringKind != "phone" || phone?.ringing != true) return@launch
+            when (yn) {
+                YesNo.YES -> acceptPhone(caller != null)
+                YesNo.NO -> declinePhone()
+                YesNo.UNKNOWN -> {} // 沒回答就讓它繼續響，長輩也可以按按鈕
+            }
+        }
+    }
+
+    private fun hidePhoneRing() {
+        if (ringKind != "phone") return
+        ringKind = null; ringLayer.visibility = View.GONE
+        phoneAskJob?.cancel(); phoneAskJob = null
+    }
+
+    private fun acceptPhone(speaker: Boolean) {
+        hidePhoneRing(); voice.stopSpeaking(); voice.cancelListening()
+        val p = phone ?: return
+        if (p.accept()) { if (speaker) p.speaker(true) } else log("沒辦法幫忙接聽：請允許「接聽電話」權限")
+    }
+
+    private fun declinePhone() {
+        hidePhoneRing(); voice.stopSpeaking(); voice.cancelListening()
+        if (phone?.decline() != true) log("這支手機不能幫忙拒接，讓它響到停")
+    }
+
+    /** 通話中（接起來或自己撥出去）：讓出麥克風、暫停離線聆聽。 */
+    private fun onPhoneOffhook() {
+        hidePhoneRing(); voice.stopSpeaking(); voice.cancelListening()
+        care.inCall = true
+        wake?.pause(true)
+    }
+
+    private fun onPhoneIdle() {
+        hidePhoneRing()
+        phone?.speaker(false)
+        if (videoCall == null) { care.inCall = false; wake?.pause(false) }
     }
 
     // ---------------------------------------------------------------- 人臉辨識（家屬同意才啟動）
@@ -378,6 +465,7 @@ class MainActivity : AppCompatActivity(), CareUi {
     private fun onIncoming(c: IncomingCall) {
         if (!started || c.callId == callId || videoCall?.active == true) return
         callId = c.callId; callFrom = c.fromName
+        ringKind = "video"
         if (c.autoAnswer) { answer(c.callId); return } // 警報中：家人直接看到現場
         ringText.text = "${c.fromName}\n想跟您視訊"
         ringLayer.visibility = View.VISIBLE
@@ -388,7 +476,7 @@ class MainActivity : AppCompatActivity(), CareUi {
         lifecycleScope.launch { delay(45_000); if (callId == id && videoCall == null) stopRinging().also { callId = null } } // 45 秒沒接
     }
 
-    private fun stopRinging() { ringtone?.stop(); ringtone = null; ringLayer.visibility = View.GONE }
+    private fun stopRinging() { ringtone?.stop(); ringtone = null; if (ringKind == "video") { ringKind = null; ringLayer.visibility = View.GONE } }
 
     private fun answer(id: String) {
         stopRinging()
@@ -433,6 +521,7 @@ class MainActivity : AppCompatActivity(), CareUi {
         endCall(notify = true)
         stopRinging()
         flash?.cancel()
+        phone?.stop()
         care.stop(); wake?.close(); voice.shutdown(); analyzer?.close(); cameraExec.shutdown()
         super.onDestroy()
     }

@@ -1,0 +1,231 @@
+"use strict";
+/**
+ * 機器人聽懂指令（第 4 批）：聊天時讓 Gemini 判斷長輩這句話是「聊天」還是「要做事」。
+ * 要做事時 Gemini 回傳函式呼叫（function calling），後端把它整理成機器人看得懂的動作：
+ *   打電話 call、傳 LINE line、新增提醒 reminder_add、取消提醒 reminder_cancel；天氣直接在後端查好回答。
+ * 時間、日期、農曆不用工具：寫進系統提示，Gemini 直接回答。
+ * 打電話、傳 LINE 一定由機器人先問長輩「要…嗎？」，長輩說好才做（後端只回傳要做什麼）。
+ */
+const C = require("./core");
+
+const TZ = "Asia/Taipei";
+const WEEK = ["日", "一", "二", "三", "四", "五", "六"];
+const CN_NUM = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
+
+/** 農曆日：1 → 初一、20 → 二十、21 → 廿一、30 → 三十。 */
+function lunarDay(n) {
+  if (n <= 10) return "初" + CN_NUM[n];
+  if (n < 20) return "十" + CN_NUM[n - 10];
+  if (n === 20) return "二十";
+  if (n < 30) return "廿" + CN_NUM[n - 20];
+  return "三十";
+}
+
+/** 台灣現在的日期、時間、星期、農曆（給 Gemini 直接回答「今天幾號」）。 */
+function taipeiNow(ms) {
+  const d = new Date(ms);
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
+    timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false, weekday: "short",
+  }).formatToParts(d).map((x) => [x.type, x.value]));
+  const hour = Number(p.hour) % 24;
+  const wd = new Date(Date.UTC(+p.year, +p.month - 1, +p.day)).getUTCDay();
+  let lunar = "";
+  try {
+    const lp = Object.fromEntries(new Intl.DateTimeFormat("zh-TW-u-ca-chinese", { timeZone: TZ, month: "long", day: "numeric" })
+      .formatToParts(d).map((x) => [x.type, x.value]));
+    if (lp.month && lp.day) lunar = `農曆${lp.month.replace(/^一月$/, "正月")}${lunarDay(Number(lp.day))}`;
+  } catch (_) { /* 沒有農曆資料的環境就不說農曆 */ }
+  return {
+    date: `${p.year}-${p.month}-${p.day}`, hour, minute: Number(p.minute),
+    text: `${Number(p.year)}年${Number(p.month)}月${Number(p.day)}日 星期${WEEK[wd]} ${String(hour).padStart(2, "0")}:${p.minute}${lunar ? "，" + lunar : ""}`,
+  };
+}
+
+/** Gemini 可以呼叫的工具（函式宣告）。 */
+const TOOLS = [{
+  functionDeclarations: [
+    {
+      name: "call_family",
+      description: "長輩要打電話給某位家人（例如「打給女兒」「打電話給小美」）。",
+      parameters: { type: "OBJECT", properties: { who: { type: "STRING", description: "長輩說的對象，名字或稱謂，例如「女兒」「小美」" } }, required: ["who"] },
+    },
+    {
+      name: "send_line",
+      description: "長輩要傳訊息給某位家人（例如「跟兒子說我晚點吃飯」「傳 LINE 給女兒說…」）。",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          who: { type: "STRING", description: "對象的名字或稱謂" },
+          message: { type: "STRING", description: "要傳的內容，用長輩的口吻整理成一句完整的話" },
+        },
+        required: ["who", "message"],
+      },
+    },
+    {
+      name: "set_reminder",
+      description: "長輩要機器人在某個時間提醒他做事（例如「每天早上八點提醒我吃藥」「明天下午兩點提醒我看醫生」）。",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          text: { type: "STRING", description: "要提醒的事，簡短，例如「吃藥」「看醫生」" },
+          hour: { type: "INTEGER", description: "24 小時制的小時（0–23）" },
+          minute: { type: "INTEGER", description: "分鐘（0–59）" },
+          repeat: { type: "STRING", enum: ["daily", "once"], description: "daily 每天；once 只有一次" },
+          date: { type: "STRING", description: "只有一次時的日期 YYYY-MM-DD（今天或之後）" },
+        },
+        required: ["text", "hour", "minute", "repeat"],
+      },
+    },
+    {
+      name: "cancel_reminder",
+      description: "長輩要取消某個提醒（例如「吃藥的提醒不用了」）。",
+      parameters: { type: "OBJECT", properties: { text: { type: "STRING", description: "要取消的提醒內容" } }, required: ["text"] },
+    },
+    {
+      name: "get_weather",
+      description: "長輩問天氣、會不會下雨、要不要帶傘、冷不冷。",
+      parameters: { type: "OBJECT", properties: { day: { type: "STRING", enum: ["today", "tomorrow"] } } },
+    },
+  ],
+}];
+
+/** 系統提示：原本的聊天個性＋現在時間＋可以聯絡的家人＋已有的提醒＋什麼時候用工具。 */
+function assistantPrompt(name, ctx) {
+  const contacts = (ctx.contacts || []).map((c) => `${c.name}（${c.relation}）`).join("、") || "（還沒有家人加入）";
+  const reminders = (ctx.reminders || []).map((r) => `${r.repeat === "daily" ? "每天" : r.date || ""} ${String(r.hour).padStart(2, "0")}:${String(r.minute).padStart(2, "0")} ${r.text}`).join("；") || "（沒有）";
+  return `${C.systemPrompt(name)}
+現在是台灣時間 ${ctx.now.text}。長輩住在${ctx.city || "臺北市"}。
+可以聯絡的家人：${contacts}。
+目前的提醒：${reminders}。
+長輩要你打電話、傳訊息給家人、設定或取消提醒、問天氣時，一定要呼叫對應的工具，不要只用說的。
+長輩問現在幾點、今天幾號、星期幾、農曆幾號、目前有哪些提醒時，直接回答。
+聽不清楚要找哪位家人時，先問清楚，不要猜。`;
+}
+
+/** 呼叫 Gemini（帶工具）。回傳 { text, call }，call = { name, args } 或 null。 */
+async function geminiAssist({ key, fetchFn, name, history, ctx }) {
+  if (!key) return { text: "", call: null };
+  for (const model of ["gemini-flash-lite-latest", "gemini-flash-latest"]) {
+    const r = await fetchFn(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: assistantPrompt(name, ctx) }] },
+        contents: history.map((h) => ({ role: h.role, parts: [{ text: h.text }] })),
+        tools: TOOLS,
+        generationConfig: { temperature: 0.7, maxOutputTokens: 1024 },
+      }),
+    });
+    if (r.status === 404 || r.status === 400) continue;
+    if (!r.ok) { console.warn("gemini error", r.status); return { text: "", call: null }; }
+    const j = await r.json();
+    const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+    const fc = parts.find((p) => p.functionCall);
+    const text = parts.map((p) => p.text || "").join("").replace(/[*#>`]/g, "").trim();
+    return { text, call: fc ? { name: fc.functionCall.name, args: fc.functionCall.args || {} } : null };
+  }
+  return { text: "", call: null };
+}
+
+// ------------------------------------------------------------------ 天氣（中央氣象署開放資料 F-C0032-001：各縣市 36 小時預報）
+const CITIES = ["臺北市", "新北市", "基隆市", "桃園市", "新竹市", "新竹縣", "苗栗縣", "臺中市", "彰化縣", "南投縣", "雲林縣",
+  "嘉義市", "嘉義縣", "臺南市", "高雄市", "屏東縣", "宜蘭縣", "花蓮縣", "臺東縣", "澎湖縣", "金門縣", "連江縣"];
+const normCity = (c) => { const x = String(c || "").replace(/台/g, "臺").trim(); return CITIES.includes(x) ? x : "臺北市"; };
+
+/**
+ * 查天氣並整理成一兩句話。
+ * 預報分三段（每段 12 小時）；「今天」用第一段，「明天」找開始時間是明天早上 6 點的那段。
+ */
+async function weatherText({ key, fetchFn, city, day, now }) {
+  const c = normCity(city);
+  if (!key) return "天氣功能還沒設定好，請家人幫忙設定喔。";
+  const url = `https://opendata.cwa.gov.tw/api/v1/rest/datastore/F-C0032-001?Authorization=${encodeURIComponent(key)}&locationName=${encodeURIComponent(c)}`;
+  let j;
+  try {
+    const r = await fetchFn(url);
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    j = await r.json();
+  } catch (e) {
+    console.warn("weather error", e.message);
+    return "我現在查不到天氣，等一下再問我一次好嗎？";
+  }
+  const loc = j && j.records && j.records.location && j.records.location[0];
+  if (!loc) return "我現在查不到天氣，等一下再問我一次好嗎？";
+  const el = Object.fromEntries((loc.weatherElement || []).map((e) => [e.elementName, e.time || []]));
+  const times = el.Wx || [];
+  let i = 0;
+  if (day === "tomorrow") {
+    const t = times.findIndex((x) => String(x.startTime || "").replace("T", " ").startsWith(`${nextDate(now.date)} 06:00`));
+    i = t >= 0 ? t : Math.min(times.length - 1, 1);
+  }
+  const val = (k) => { const t = (el[k] || [])[i]; return t && t.parameter ? t.parameter.parameterName : null; };
+  const wx = val("Wx"), pop = val("PoP"), lo = val("MinT"), hi = val("MaxT"), ci = val("CI");
+  if (!wx) return "我現在查不到天氣，等一下再問我一次好嗎？";
+  const when = day === "tomorrow" ? "明天" : (now.hour >= 18 || now.hour < 6 ? "今晚" : "今天");
+  let s = `${c}${when}${wx}`;
+  if (lo && hi) s += `，${lo}到${hi}度`;
+  if (ci) s += `，${ci}`;
+  s += "。";
+  const p = Number(pop);
+  if (!Number.isNaN(p)) s += p >= 50 ? `下雨機率${p}%，出門記得帶傘喔。` : p >= 30 ? `下雨機率${p}%，帶把傘比較保險。` : "應該不會下雨。";
+  return s;
+}
+function nextDate(ymd) {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d + 1));
+  return `${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, "0")}-${String(t.getUTCDate()).padStart(2, "0")}`;
+}
+
+// ------------------------------------------------------------------ 找家人
+/** 用名字或稱謂找家人（「女兒」「小美」「美美」都行）；找到多位同稱謂時取順序第一位。 */
+function findContact(contacts, who) {
+  const w = String(who || "").replace(/\s/g, "");
+  if (!w) return null;
+  return contacts.find((c) => c.name === w) ||
+    contacts.find((c) => c.relation === w) ||
+    contacts.find((c) => w.includes(c.name) || c.name.includes(w)) ||
+    contacts.find((c) => w.includes(c.relation)) || null;
+}
+
+/** 把 Gemini 的工具呼叫變成機器人要做的事＋要說的話。 */
+async function resolveCall(call, { contacts, text, weather }) {
+  const a = call.args || {};
+  switch (call.name) {
+    case "call_family": {
+      const c = findContact(contacts, a.who);
+      if (!c) return { reply: `我找不到${a.who || "這位家人"}，請家人先在 App 加入喔。` };
+      if (!c.phone) return { reply: `${c.name}還沒有在 App 填電話，我沒辦法打給他。` };
+      return { reply: `要打電話給${c.name}嗎？`, action: { type: "call", name: c.name, phone: c.phone } };
+    }
+    case "send_line": {
+      const c = findContact(contacts, a.who);
+      const msg = String(a.message || "").trim().slice(0, 200);
+      if (!c) return { reply: `我找不到${a.who || "這位家人"}，請家人先在 App 加入喔。` };
+      if (!msg) return { reply: `要跟${c.name}說什麼呢？` };
+      if (!c.hasLine) return { reply: `${c.name}還沒有加 LINE 通知，我沒辦法傳給他。` };
+      return { reply: `要傳給${c.name}：「${msg}」，對嗎？`, action: { type: "line", to: c.uid, name: c.name, text: msg } };
+    }
+    case "set_reminder": {
+      const hour = Math.trunc(Number(a.hour)), minute = Math.trunc(Number(a.minute || 0));
+      const t = String(a.text || "").trim().slice(0, 30);
+      if (!t || !(hour >= 0 && hour <= 23) || !(minute >= 0 && minute <= 59)) return { reply: "要在幾點提醒您做什麼呢？" };
+      const repeat = a.repeat === "once" ? "once" : "daily";
+      const date = repeat === "once" && /^\d{4}-\d{2}-\d{2}$/.test(String(a.date || "")) ? a.date : null;
+      const hh = `${hour < 12 ? "早上" : hour < 18 ? "下午" : "晚上"}${hour % 12 === 0 ? 12 : hour % 12}點${minute ? minute + "分" : ""}`;
+      return {
+        reply: `好，${repeat === "daily" ? "每天" : date ? "那天" : ""}${hh}提醒您${t}。`,
+        action: { type: "reminder_add", text: t, hour, minute, repeat, ...(date ? { date } : {}) },
+      };
+    }
+    case "cancel_reminder": {
+      const t = String(a.text || "").trim().slice(0, 30);
+      return { reply: `好，${t}的提醒取消了。`, action: { type: "reminder_cancel", text: t } };
+    }
+    case "get_weather":
+      return { reply: await weather(a.day === "tomorrow" ? "tomorrow" : "today") };
+    default:
+      return { reply: text || "嗯嗯，我有在聽喔。" };
+  }
+}
+
+module.exports = { taipeiNow, lunarDay, TOOLS, assistantPrompt, geminiAssist, weatherText, normCity, CITIES, findContact, resolveCall, nextDate };

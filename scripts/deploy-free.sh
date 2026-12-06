@@ -134,6 +134,7 @@ put_secret LINE_CHANNEL_TOKEN  "LINE 通知。LINE Developers → Neara 的 Mess
 put_secret LINE_CHANNEL_SECRET "LINE 簽章。同一個 channel →「Basic settings」分頁 → Channel secret"
 put_secret AGORA_APP_ID        "視訊。Agora 主控台 → Projects → Neara → App ID"
 put_secret AGORA_APP_CERT      "視訊。同一頁 → Primary Certificate（App Certificate）"
+put_secret CWA_KEY             "天氣（選用）。中央氣象署氣象資料開放平臺 https://opendata.cwa.gov.tw → 右上角登入／加入會員（免費）→ 會員資訊 → 取得授權碼"
 
 # ------------------------------------------------------------------ 5. 檢查
 step "5/5 檢查"

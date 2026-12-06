@@ -11,6 +11,7 @@
  */
 import H from "../../functions/lib/handlers.js";
 import C from "../../functions/lib/core.js";
+import A from "../../functions/lib/assistant.js";
 import { createDb } from "./firestore.js";
 import { accessToken, verifyIdToken, fcmSend, deleteAuthUser, serviceAccount } from "./google.js";
 
@@ -36,7 +37,10 @@ export function makeDeps(env, fetchFn = fetch) {
   const sa = serviceAccount(env);
   const deps = {
     now: () => Date.now(),
-    chat: (name, history) => geminiChat(env, name, history, fetchFn),
+    chat: (name, history, ctx) => ctx
+      ? A.geminiAssist({ key: env.GEMINI_KEY, fetchFn, name, history, ctx })
+      : geminiChat(env, name, history, fetchFn),
+    weather: (city, day, now) => A.weatherText({ key: env.CWA_KEY, fetchFn, city, day, now }),
     sendPush: (tokens, msg) => sendPush(env, tokens, msg, fetchFn),
     sendLine: (to, text) => sendLine(env, to, text, fetchFn),
     sendRobotPush: (token, data) => sendRobotPush(env, token, data, fetchFn),
@@ -167,7 +171,7 @@ async function handleLine(req, env, fetchFn) {
 
 /** 只回報每個金鑰「有沒有設」，不回傳內容。 */
 const secretStatus = (env) => Object.fromEntries(
-  ["FIREBASE_SA", "GEMINI_KEY", "LINE_CHANNEL_TOKEN", "LINE_CHANNEL_SECRET", "AGORA_APP_ID", "AGORA_APP_CERT"].map((k) => [k, !!env[k]]));
+  ["FIREBASE_SA", "GEMINI_KEY", "LINE_CHANNEL_TOKEN", "LINE_CHANNEL_SECRET", "AGORA_APP_ID", "AGORA_APP_CERT", "CWA_KEY"].map((k) => [k, !!env[k]]));
 
 export async function handle(req, env, fetchFn = fetch) {
   const url = new URL(req.url);

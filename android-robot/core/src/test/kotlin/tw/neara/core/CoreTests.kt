@@ -288,6 +288,7 @@ fun main(args: Array<String>) {
     activityTests()
     followTests()
     faceTests()
+    assistantTests()
     println(if (failures == 0) "ALL PASS" else "$failures FAILED")
     if (failures > 0) kotlin.system.exitProcess(1)
 }
@@ -313,4 +314,49 @@ private fun miioClient(a: Array<String>) {
     s6.dock()
     s6.findMe()
     println("CLIENT DONE")
+}
+
+// ---- 第 4 批：提醒、確認、來電辨認
+private fun assistantTests() {
+    // 台灣 2026-12-06 08:05（UTC 00:05）
+    val t0 = 1796515500000L
+    check("台灣日期", ReminderBook.taipeiDate(t0) == "2026-12-06", ReminderBook.taipeiDate(t0))
+    check("台灣日期：跨午夜", ReminderBook.taipeiDate(t0 + 16 * 3600_000L) == "2026-12-07")
+    check("台灣日期：閏年 2 月 29 日", ReminderBook.taipeiDate(1709136000000L) == "2024-02-29", ReminderBook.taipeiDate(1709136000000L))
+    val pill = Reminder("r1", "吃藥", 8, 0, "daily")
+    val doc = Reminder("r2", "看醫生", 14, 30, "once", "2026-12-07")
+    var book = ReminderBook.add(emptyList(), pill)
+    book = ReminderBook.add(book, doc)
+    book = ReminderBook.add(book, pill.copy(id = "r3"))
+    check("提醒：同內容同時間不重複", book.size == 2 && book.last().id == "r3")
+    check("提醒：8:05 該提醒吃藥", ReminderBook.due(book, t0, emptyMap()).map { it.text } == listOf("吃藥"))
+    check("提醒：今天提醒過就不再提醒", ReminderBook.due(book, t0, mapOf("r3" to "2026-12-06")).isEmpty())
+    check("提醒：明天又會提醒", ReminderBook.due(book, t0 + 86_400_000L, mapOf("r3" to "2026-12-06")).size == 1)
+    check("提醒：超過 30 分鐘就不補提醒", ReminderBook.due(book, t0 + 40 * 60_000L, emptyMap()).isEmpty())
+    check("提醒：7:59 還不到", ReminderBook.due(book, t0 - 6 * 60_000L, emptyMap()).isEmpty())
+    val docTime = t0 + 86_400_000L + (6 * 60 + 25) * 60_000L // 12/07 14:30
+    check("提醒：一次性的只在那天", ReminderBook.due(book, docTime, emptyMap()).map { it.text } == listOf("看醫生") &&
+        ReminderBook.due(book, docTime - 86_400_000L, emptyMap()).none { it.text == "看醫生" })
+    check("提醒：一次性的提醒過就清掉", ReminderBook.cleanup(book, docTime, mapOf("r2" to "2026-12-07")).map { it.id } == listOf("r3"))
+    check("提醒：過期的一次性提醒清掉", ReminderBook.cleanup(book, docTime + 86_400_000L, emptyMap()).map { it.id } == listOf("r3"))
+    val (left, n) = ReminderBook.cancel(book, "藥")
+    check("提醒：取消吃藥", n == 1 && left.map { it.text } == listOf("看醫生"))
+    check("提醒：取消不存在的", ReminderBook.cancel(book, "散步").second == 0)
+    check("提醒：最多 20 則", (1..25).fold(emptyList<Reminder>()) { b, i -> ReminderBook.add(b, Reminder("x$i", "事$i", 9, 0, "daily")) }.size == 20)
+    check("提醒台詞", ReminderBook.line("阿嬤", pill) == "阿嬤，早上8點了，記得吃藥喔。")
+    check("時間說法", ReminderBook.timeText(14, 30) == "下午2點30分" && ReminderBook.timeText(0, 0) == "凌晨12點" && ReminderBook.timeText(12, 0) == "下午12點")
+    check("提醒 JSON", pill.toJson() == """{"id":"r1","text":"吃藥","hour":8,"minute":0,"repeat":"daily","date":null}""")
+
+    check("確認：好", Confirm.parse("好啊") == YesNo.YES && Confirm.parse("要") == YesNo.YES && Confirm.parse("打吧") == YesNo.YES)
+    check("確認：不要", Confirm.parse("不要") == YesNo.NO && Confirm.parse("先不用了") == YesNo.NO && Confirm.parse("不打了") == YesNo.NO)
+    check("確認：聽不懂", Confirm.parse("今天天氣") == YesNo.UNKNOWN && Confirm.parse("") == YesNo.UNKNOWN)
+
+    val cs = listOf(Contact("小美", "女兒", "0922333444"), Contact("大明", "兒子", "02-2345-6789"))
+    check("來電：手機格式不同也認得", Phones.who("+886 922-333-444", cs)?.name == "小美")
+    check("來電：市話", Phones.who("0223456789", cs)?.name == "大明")
+    check("來電：陌生號碼", Phones.who("0911000111", cs) == null)
+    check("來電：太短的號碼不亂配", !Phones.same("123", "123"))
+    check("來電台詞：家人", Phones.ringLine("阿嬤", cs[0], "0922333444") == "阿嬤，小美打電話來了，要接嗎？")
+    check("來電台詞：陌生", Phones.ringLine("阿嬤", null, "0911000111").contains("小心詐騙"))
+    check("來電台詞：沒號碼", Phones.ringLine("阿嬤", null, null).contains("看不到號碼"))
 }

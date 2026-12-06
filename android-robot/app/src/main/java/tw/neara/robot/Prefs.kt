@@ -40,6 +40,10 @@ class Prefs(ctx: Context) {
     var faceThreshold: Float by float("faceThreshold", 0.05f)  // 臉型差距小於這個才算認得（越小越嚴格）
     var peopleJson: String by str("people", "[]")              // 可以登記的名字（長輩＋家人，後端同步）
     var enrollName: String by str("enrollName", "")            // 設定頁按「登記人臉」後，回到表情臉要登記的人
+    var city: String by str("city", "臺北市")                    // 所在縣市（問天氣用）
+    var remindersJson: String by str("reminders", "[]")        // 提醒（吃藥、看醫生…），只存在這支手機
+    var remindersFiredJson: String by str("remindersFired", "{}") // 每則提醒上次提醒的日期
+    var contactsJson: String by str("contacts", "[]")          // 家人電話（後端心跳帶來；辨認來電是誰）
 
     // ---- 小工具：用屬性代理讀寫 SharedPreferences
     private fun str(k: String, d: String) = object : kotlin.properties.ReadWriteProperty<Any, String> {

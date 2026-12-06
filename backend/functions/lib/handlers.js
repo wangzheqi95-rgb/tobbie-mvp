@@ -3,7 +3,7 @@
  * 業務邏輯。所有外部服務（Firestore、Storage、推播、LINE、AI）都由 deps 注入，
  * 正式環境由 index.js 接上 Firebase，測試時接上記憶體假物件。
  *
- * deps = { db, now(), chat(name, history), sendPush(tokens, msg), sendLine(lineUserId, text), ... }
+ * deps = { db, now(), chat(name, history, ctx) → { text, call } 或字串, weather(city, day, now), sendPush(tokens, msg), sendLine(lineUserId, text), ... }
  *
  * 照片與骨架細節存在 Firestore 的子集合 incidents/{id}/files（免費方案不能用 Storage）：
  *   files/snapshot  { jpeg: bytes }               跌倒當下一張照片（機器人已縮到 640px）
@@ -11,6 +11,7 @@
  * 事件本身記 hasSnapshot、detailParts，讀的人照段數拼回來。
  */
 const C = require("./core");
+const A = require("./assistant");
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -71,17 +72,27 @@ const configOf = (d) => ({
   people: [d.elderName || "長輩", ...Object.values(d.memberNames || {})].filter((x, i, a) => x && a.indexOf(x) === i).slice(0, 12),
 });
 
-/** 機器人自動撥號清單：依監護人順序，只放有填電話、且沒關掉「緊急時自動來電」的人。 */
-async function callListOf(deps, device) {
+/**
+ * 這台機器人的家人（依監護人順序）：名字、稱謂、電話、有沒有綁 LINE、要不要警報時自動來電。
+ * 給撥號清單、來電辨認、聊天時「打給女兒」「傳 LINE 給兒子」用。
+ */
+async function contactsOf(deps, device) {
   const list = [];
   for (const uid of C.guardianOrder(device)) {
     const u = await deps.db.collection("users").doc(uid).get();
     if (!u.exists) continue;
-    const phone = C.normalizePhone(u.data().phone);
-    if (phone && C.prefsOf(u.data()).autoCall) list.push({ name: u.data().displayName || (device.relations || {})[uid] || "家人", phone });
+    const relation = (device.relations || {})[uid] || "家人";
+    list.push({
+      uid, name: u.data().displayName || relation, relation,
+      phone: C.normalizePhone(u.data().phone) || "", hasLine: !!u.data().lineUserId, autoCall: C.prefsOf(u.data()).autoCall,
+    });
   }
   return list;
 }
+
+/** 機器人自動撥號清單：依監護人順序，只放有填電話、且沒關掉「緊急時自動來電」的人。 */
+const callListFrom = (contacts) => contacts.filter((c) => c.phone && c.autoCall).map((c) => ({ name: c.name, phone: c.phone }));
+async function callListOf(deps, device) { return callListFrom(await contactsOf(deps, device)); }
 
 async function heartbeat(deps, dev, body) {
   const patch = {
@@ -108,7 +119,11 @@ async function heartbeat(deps, dev, body) {
     ok: true,
     paired: (dev.data.members || []).length > 0,
     incomingCall: await ringingCall(deps, dev),
-    config: { ...configOf(dev.data), callList: await callListOf(deps, dev.data) },
+    config: await (async () => {
+      const contacts = await contactsOf(deps, dev.data);
+      // contacts：有電話的家人，機器人用來辨認來電是誰（陌生號碼會提醒小心詐騙）
+      return { ...configOf(dev.data), callList: callListFrom(contacts), contacts: contacts.filter((c) => c.phone).map((c) => ({ name: c.name, relation: c.relation, phone: c.phone })) };
+    })(),
     resolvedIncidents: resolved.docs.map((d) => d.id),
     ackedIncidents: acked.docs.map((d) => ({ id: d.id, by: d.data().ackByName || "家人" })),
   };
@@ -206,11 +221,42 @@ async function patchIncident(deps, dev, id, body) {
   return { ok: true };
 }
 
+/**
+ * AI 聊天＋聽懂指令（第 4 批）。機器人送來：稱呼、對話、所在縣市、手機上的提醒。
+ * 回傳 { reply, action? }：action 是要機器人做的事（打電話、傳 LINE 要先問長輩；提醒直接存在手機）。
+ */
 async function chat(deps, dev, body) {
   const history = Array.isArray(body.history) ? body.history.slice(-12) : [];
   const name = String(body.name || dev.data.elderName || "您").slice(0, 20);
-  const reply = await deps.chat(name, history.map((h) => ({ role: h.role === "user" ? "user" : "model", text: String(h.text || "").slice(0, 500) })));
-  return { reply: reply || "" };
+  const contacts = await contactsOf(deps, dev.data);
+  const city = A.normCity(body.city);
+  const reminders = (Array.isArray(body.reminders) ? body.reminders.slice(0, 30) : [])
+    .filter((r) => r && typeof r.text === "string")
+    .map((r) => ({ text: r.text.slice(0, 30), hour: Number(r.hour) || 0, minute: Number(r.minute) || 0, repeat: r.repeat === "once" ? "once" : "daily", date: r.date || null }));
+  const now = A.taipeiNow(deps.now());
+  const ctx = { now, city, contacts: contacts.map((c) => ({ name: c.name, relation: c.relation })), reminders };
+  const out = await deps.chat(name, history.map((h) => ({ role: h.role === "user" ? "user" : "model", text: String(h.text || "").slice(0, 500) })), ctx);
+  const r = typeof out === "string" ? { text: out, call: null } : (out || { text: "", call: null });
+  if (!r.call) return { reply: r.text || "" };
+  const res = await A.resolveCall(r.call, {
+    contacts, text: r.text,
+    weather: (day) => (deps.weather ? deps.weather(city, day, now) : Promise.resolve("天氣功能還沒設定好，請家人幫忙設定喔。")),
+  });
+  return { reply: res.reply, ...(res.action ? { action: res.action } : {}) };
+}
+
+/** 長輩說好之後，機器人把話傳到家人的 LINE（只能傳給這台機器人的家人，而且要有綁 LINE）。 */
+async function lineMessage(deps, dev, body) {
+  const to = String(body.to || "");
+  const text = String(body.text || "").trim().slice(0, 200);
+  if (!text) throw new HttpError(400, "沒有內容");
+  if (!(dev.data.members || []).includes(to)) throw new HttpError(403, "不是這台機器人的家人");
+  const u = await deps.db.collection("users").doc(to).get();
+  if (!u.exists || !u.data().lineUserId) throw new HttpError(409, "這位家人還沒綁 LINE");
+  const elder = dev.data.elderName || "長輩";
+  await deps.sendLine(u.data().lineUserId, `【${elder}透過 Neara 機器人傳給您】\n${text}`);
+  await audit(deps, `device:${dev.id}`, "robotLineMessage", { to, length: text.length });
+  return { ok: true };
 }
 
 /** HTTPS 路由（不用 express，減少相依套件）。 */
@@ -227,6 +273,7 @@ async function route(deps, req) {
   const m = /^\/api\/device\/incidents\/([A-Za-z0-9_-]{6,80})$/.exec(path);
   if (method === "PATCH" && m) return patchIncident(deps, dev, m[1], body);
   if (method === "POST" && path === "/api/device/chat") return chat(deps, dev, body);
+  if (method === "POST" && path === "/api/device/line-message") return lineMessage(deps, dev, body);
   if (method === "POST" && path === "/api/device/health") return postHealth(deps, dev, body);
   if (method === "POST" && path === "/api/device/activity") return postActivity(deps, dev, body);
   if (method === "POST" && path === "/api/device/notice") return postNotice(deps, dev, body);
@@ -699,7 +746,7 @@ async function purgeExpired(deps, incidentsQueryOlderThan) {
 }
 
 module.exports = {
-  HttpError, route, authDevice, register, heartbeat, postIncident, patchIncident, chat,
+  HttpError, route, authDevice, register, heartbeat, postIncident, patchIncident, chat, lineMessage, contactsOf,
   bindDevice, resolveIncident, updateDeviceConfig, createLineLinkCode, lineWebhook, onIncidentWritten, purgeExpired,
   startVideoCall, endVideoCall, robotCall, deleteMyAccount, sendTestAlert, postHealth, createInviteCode, updateGuardians, updateMyProfile, ackIncident, escalateDue, notifyOffline, dailySummary, notifyUsers,
 };

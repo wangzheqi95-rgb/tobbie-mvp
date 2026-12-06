@@ -7,6 +7,7 @@
  *   GEMINI_KEY           AI 聊天（金鑰只放在後端）
  *   LINE_CHANNEL_TOKEN   LINE 官方帳號 Messaging API 的 channel access token
  *   LINE_CHANNEL_SECRET  LINE webhook 簽章驗證
+ * 選用（環境變數 CWA_KEY）：中央氣象署開放資料金鑰，機器人回答天氣用；沒設就回答「天氣功能還沒設定好」。
  */
 const { onRequest, onCall, HttpsError } = require("firebase-functions/v2/https");
 const { onDocumentWritten } = require("firebase-functions/v2/firestore");
@@ -16,6 +17,7 @@ const { defineSecret } = require("firebase-functions/params");
 const admin = require("firebase-admin");
 const H = require("./lib/handlers");
 const C = require("./lib/core");
+const A = require("./lib/assistant");
 
 admin.initializeApp();
 setGlobalOptions({ region: "asia-east1", maxInstances: 20 });
@@ -30,7 +32,8 @@ function deps() {
   return {
     db: admin.firestore(),
     now: () => Date.now(),
-    chat: geminiChat,
+    chat: (name, history, ctx) => ctx ? A.geminiAssist({ key: GEMINI_KEY.value(), fetchFn: fetch, name, history, ctx }) : geminiChat(name, history),
+    weather: (city, day, now) => A.weatherText({ key: process.env.CWA_KEY, fetchFn: fetch, city, day, now }),
     sendPush,
     sendLine,
     deleteAuthUser: (uid) => admin.auth().deleteUser(uid),

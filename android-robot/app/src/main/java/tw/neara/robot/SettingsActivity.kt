@@ -1,9 +1,11 @@
 package tw.neara.robot
 
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
+import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -21,6 +23,7 @@ import kotlinx.coroutines.launch
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
 import tw.neara.core.MiioCodec
+import tw.neara.core.ReminderBook
 
 /**
  * 設定頁（由安裝人員或家屬操作）。用程式產生畫面，欄位一目了然、好維護。
@@ -37,13 +40,17 @@ class SettingsActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32) }
-        setContentView(ScrollView(this).apply { addView(col) })
+        val main = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32) }
+        setContentView(ScrollView(this).apply { addView(main) })
+        // 「進階設定」收在這裡，預設收起來（安裝人員才需要動）
+        val adv = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        var col = main
 
-        fun title(t: String) = col.addView(TextView(this).apply { text = t; textSize = 18f; setPadding(0, 32, 0, 8) })
-        fun hint(t: String) = col.addView(TextView(this).apply { text = t; textSize = 12f; alpha = 0.7f })
+        fun title(t: String) = col.addView(TextView(this).apply { text = t; textSize = 18f; setTextColor(INK); setPadding(0, 32, 0, 8) })
+        fun hint(t: String) = col.addView(TextView(this).apply { text = t; textSize = 12f; setTextColor(MUTED) })
+        fun caption(t: String) = col.addView(TextView(this).apply { text = t; setTextColor(INK) })
         fun text(label: String, get: () -> String, set: (String) -> Unit, type: Int = InputType.TYPE_CLASS_TEXT, lines: Int = 1) {
-            col.addView(TextView(this).apply { this.text = label })
+            caption(label)
             val e = EditText(this).apply { setText(get()); inputType = type; if (lines > 1) { minLines = lines; inputType = type or InputType.TYPE_TEXT_FLAG_MULTI_LINE } }
             col.addView(e, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             saves += { set(e.text.toString().trim()) }
@@ -51,18 +58,28 @@ class SettingsActivity : AppCompatActivity() {
         fun num(label: String, get: () -> Number, set: (String) -> Unit) =
             text(label, { get().toString() }, set, InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
         fun check(label: String, get: () -> Boolean, set: (Boolean) -> Unit) {
-            val c = CheckBox(this).apply { text = label; isChecked = get() }
+            val c = CheckBox(this).apply { text = label; setTextColor(INK); isChecked = get() }
             col.addView(c); saves += { set(c.isChecked) }
         }
+        fun spinner(label: String, items: List<String>, selected: Int, onSave: (Int) -> Unit) {
+            caption(label)
+            val sp = Spinner(this).apply {
+                adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, items)
+                setSelection(selected.coerceAtLeast(0))
+            }
+            col.addView(sp); saves += { onSave(sp.selectedItemPosition) }
+        }
 
+        // ================================================================ 常用
         title("長者")
         text("稱呼", { prefs.elderName }, { prefs.elderName = it })
         text("機器人的名字（叫它才回應；說「救命」「跌倒了」「好痛」不用叫名字）", { prefs.wakeWord }, { prefs.wakeWord = it.trim().ifBlank { "小安" } })
+        val cities = listOf("臺北市", "新北市", "基隆市", "桃園市", "新竹市", "新竹縣", "苗栗縣", "臺中市", "彰化縣", "南投縣", "雲林縣",
+            "嘉義市", "嘉義縣", "臺南市", "高雄市", "屏東縣", "宜蘭縣", "花蓮縣", "臺東縣", "澎湖縣", "金門縣", "連江縣")
+        spinner("所在縣市（問天氣用）", cities, cities.indexOf(prefs.city)) { prefs.city = cities[it] }
         text("基本資料、慣用藥物、過敏、緊急聯絡人（印在事件報告上）", { prefs.profile }, { prefs.profile = it }, lines = 4)
 
-        title("雲端後端與家屬配對")
-        text("後端網址（Cloud Functions）", { prefs.backendUrl }, { prefs.backendUrl = it }, InputType.TYPE_TEXT_VARIATION_URI)
-        hint("裝置 ID：${prefs.deviceId}")
+        title("家屬配對")
         col.addView(Button(this).apply {
             text = "產生家屬配對碼"
             setOnClickListener {
@@ -71,71 +88,29 @@ class SettingsActivity : AppCompatActivity() {
                     val code = cloud.ensureRegistered()
                     AlertDialog.Builder(this@SettingsActivity)
                         .setTitle(if (code != null) "家屬配對碼" else "無法產生配對碼")
-                        .setMessage(if (code != null) "$code\n\n請在家屬 App 的「新增長輩」輸入，10 分鐘內有效。" else (cloud.lastError ?: "請先填後端網址並確認網路"))
+                        .setMessage(if (code != null) "$code\n\n請在家屬 App 的「新增長輩」輸入，10 分鐘內有效。" else (cloud.lastError ?: "請先到進階設定填後端網址並確認網路"))
                         .setPositiveButton("好", null).show()
                 }
             }
         })
 
+        title("提醒")
+        val reminders = ReminderStore(prefs)
+        val list = reminders.all()
+        hint(if (list.isEmpty()) "還沒有提醒。對機器人說「小安，每天早上八點提醒我吃藥」就會加在這裡。" else "跟機器人說「小安，吃藥的提醒不用了」也可以取消。")
+        for (r in list) col.addView(Button(this).apply {
+            text = "刪除：${ReminderBook.describe(r)}"
+            setOnClickListener { reminders.remove(r.id); Toast.makeText(this@SettingsActivity, "已刪除", Toast.LENGTH_SHORT).show(); recreate() }
+        })
+
         title("底盤")
-        col.addView(TextView(this).apply { text = "底盤種類" })
         val kinds = listOf("none" to "無底盤（只用手機）", "s6" to "石頭 S6（區網控制）", "tobbie" to "Tobbie II（藍牙）")
-        val sp = Spinner(this).apply {
-            adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, kinds.map { it.second })
-            setSelection(kinds.indexOfFirst { it.first == prefs.chassis }.coerceAtLeast(0))
-        }
-        col.addView(sp); saves += { prefs.chassis = kinds[sp.selectedItemPosition].first }
+        spinner("底盤種類", kinds.map { it.second }, kinds.indexOfFirst { it.first == prefs.chassis }) { prefs.chassis = kinds[it].first }
         text("石頭 S6 的 IP", { prefs.s6Ip }, { prefs.s6Ip = it }, InputType.TYPE_CLASS_TEXT)
         text("石頭 S6 金鑰（32 位）", { prefs.s6Token }, { prefs.s6Token = it }, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-        num("轉向時間（毫秒）", { prefs.turnMs }, { prefs.turnMs = it.toIntOrNull() ?: 800 })
-        num("跌倒時靠近長者（毫秒，0＝不靠近，上限 3000）", { prefs.approachMs }, { prefs.approachMs = (it.toIntOrNull() ?: 1000).coerceIn(0, 3000) })
-        check("左右對調（轉錯方向時勾選）", { prefs.swapLR }, { prefs.swapLR = it })
         check("平常跟著長輩轉向、靠近", { prefs.follow }, { prefs.follow = it })
         hint("人偏離畫面中間就轉過去；離太遠會慢慢往前一小段（最快 0.15 m/s）。跌倒詢問與警報時不會動。")
         check("使用前鏡頭（跟表情臉同一面，建議）", { prefs.useFrontCamera }, { prefs.useFrontCamera = it })
-
-        title("偵測")
-        num("躺平持續幾秒才確認", { prefs.confirmSec }, { prefs.confirmSec = it.toFloatOrNull() ?: 3f })
-        check("必須是快速倒下才算跌倒", { prefs.requireFastFall }, { prefs.requireFastFall = it })
-
-        title("對話與聲音")
-        num("語速（0.6–1.2）", { prefs.speechRate }, { prefs.speechRate = (it.toFloatOrNull() ?: 0.9f).coerceIn(0.6f, 1.2f) })
-        num("音調（0.8–1.5）", { prefs.speechPitch }, { prefs.speechPitch = (it.toFloatOrNull() ?: 1.1f).coerceIn(0.8f, 1.5f) })
-        text("Gemini 金鑰（只在沒有雲端後端時使用）", { prefs.geminiKey }, { prefs.geminiKey = it }, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-
-        title("智慧裝置與緊急撥號")
-        check("串接手錶（Health Connect：心率、步數）", { prefs.healthConnect }, { prefs.healthConnect = it })
-        hint("手錶要先配對在這支手機上，並在手錶的 App 裡開啟「同步到 Health Connect」。")
-        col.addView(Button(this).apply {
-            text = "授權讀取手錶資料"
-            setOnClickListener {
-                if (HealthConnectClient.getSdkStatus(this@SettingsActivity) == HealthConnectClient.SDK_AVAILABLE) askHealth.launch(HealthSync.PERMISSIONS)
-                else runCatching {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.apps.healthdata")))
-                }.onFailure { Toast.makeText(this@SettingsActivity, "這支手機沒有 Health Connect，請先安裝", Toast.LENGTH_LONG).show() }
-            }
-        })
-        check("警報時用這支手機的 SIM 卡撥給家人（開擴音）", { prefs.autoCall }, { prefs.autoCall = it })
-        hint("撥號順序和電話由家屬 App 的「通知與監護人」設定，每 3 分鐘沒人接手就撥下一位。需要插 SIM 卡並允許「電話」權限。")
-
-        title("緊急電話")
-        CheckBox(this).apply {
-            text = "允許真的撥 119（正式交給長輩使用時才打開）"
-            isChecked = prefs.real119
-            setOnCheckedChangeListener { box, on ->
-                if (!on) return@setOnCheckedChangeListener
-                // 打開前再確認一次，避免測試時不小心撥到真的急難專線
-                AlertDialog.Builder(this@SettingsActivity)
-                    .setTitle("確定要允許真的撥 119？")
-                    .setMessage("打開後，警報畫面的「打 119」會真的撥給消防局（沒有 SIM 卡也撥得出去）。\n\n測試、展示期間請保持關閉。")
-                    .setPositiveButton("確定允許", null)
-                    .setNegativeButton("取消") { _, _ -> box.isChecked = false }
-                    .setOnCancelListener { box.isChecked = false }
-                    .show()
-            }
-            col.addView(this); saves += { prefs.real119 = isChecked }
-        }
-        hint("關閉時（預設）是測試模式：按「打 119」只會說「測試模式，沒有真的撥打」，並記在事件報告裡。")
 
         title("人臉辨識（認得是誰）")
         if (!prefs.faceConsent) {
@@ -162,14 +137,80 @@ class SettingsActivity : AppCompatActivity() {
                 text = "刪除「$n」的臉部資料"
                 setOnClickListener { FaceRecognizer.removeFromFile(this@SettingsActivity, n); Toast.makeText(this@SettingsActivity, "已刪除 $n", Toast.LENGTH_SHORT).show(); recreate() }
             })
-            num("辨識嚴格度（臉型差距門檻，預設 0.05；常認錯人就調小，常認不出來就調大）", { prefs.faceThreshold }, { prefs.faceThreshold = (it.toFloatOrNull() ?: 0.05f).coerceIn(0.01f, 0.2f) })
         }
+
+        // ================================================================ 進階（預設收起來）
+        val showAdv = intent.getBooleanExtra("advanced", false) || savedInstanceState?.getBoolean("advanced") == true
+        adv.visibility = if (showAdv) View.VISIBLE else View.GONE
+        main.addView(Button(this).apply {
+            text = if (showAdv) "進階設定 ▾" else "進階設定 ▸"
+            setOnClickListener {
+                val open = adv.visibility != View.VISIBLE
+                adv.visibility = if (open) View.VISIBLE else View.GONE
+                text = if (open) "進階設定 ▾" else "進階設定 ▸"
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = 48 })
+        main.addView(adv)
+        col = adv
+
+        title("雲端後端")
+        text("後端網址", { prefs.backendUrl }, { prefs.backendUrl = it }, InputType.TYPE_TEXT_VARIATION_URI)
+        hint("裝置 ID：${prefs.deviceId}")
+
+        title("底盤微調")
+        num("轉向時間（毫秒）", { prefs.turnMs }, { prefs.turnMs = it.toIntOrNull() ?: 800 })
+        num("跌倒時靠近長者（毫秒，0＝不靠近，上限 3000）", { prefs.approachMs }, { prefs.approachMs = (it.toIntOrNull() ?: 1000).coerceIn(0, 3000) })
+        check("左右對調（轉錯方向時勾選）", { prefs.swapLR }, { prefs.swapLR = it })
+
+        title("跌倒偵測")
+        num("躺平持續幾秒才確認", { prefs.confirmSec }, { prefs.confirmSec = it.toFloatOrNull() ?: 3f })
+        check("必須是快速倒下才算跌倒", { prefs.requireFastFall }, { prefs.requireFastFall = it })
+
+        title("對話與聲音")
+        num("語速（0.6–1.2）", { prefs.speechRate }, { prefs.speechRate = (it.toFloatOrNull() ?: 0.9f).coerceIn(0.6f, 1.2f) })
+        num("音調（0.8–1.5）", { prefs.speechPitch }, { prefs.speechPitch = (it.toFloatOrNull() ?: 1.1f).coerceIn(0.8f, 1.5f) })
+        text("Gemini 金鑰（只在沒有雲端後端時使用）", { prefs.geminiKey }, { prefs.geminiKey = it }, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        if (faceThresholdVisible()) num("人臉辨識嚴格度（臉型差距門檻，預設 0.05；常認錯人就調小，常認不出來就調大）", { prefs.faceThreshold }, { prefs.faceThreshold = (it.toFloatOrNull() ?: 0.05f).coerceIn(0.01f, 0.2f) })
+
+        title("智慧裝置與緊急撥號")
+        check("串接手錶（Health Connect：心率、步數）", { prefs.healthConnect }, { prefs.healthConnect = it })
+        hint("手錶要先配對在這支手機上，並在手錶的 App 裡開啟「同步到 Health Connect」。")
+        col.addView(Button(this).apply {
+            text = "授權讀取手錶資料"
+            setOnClickListener {
+                if (HealthConnectClient.getSdkStatus(this@SettingsActivity) == HealthConnectClient.SDK_AVAILABLE) askHealth.launch(HealthSync.PERMISSIONS)
+                else runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.apps.healthdata")))
+                }.onFailure { Toast.makeText(this@SettingsActivity, "這支手機沒有 Health Connect，請先安裝", Toast.LENGTH_LONG).show() }
+            }
+        })
+        check("警報時用這支手機的 SIM 卡撥給家人（開擴音）", { prefs.autoCall }, { prefs.autoCall = it })
+        hint("撥號順序和電話由家屬 App 的「通知與監護人」設定，每 3 分鐘沒人接手就撥下一位。需要插 SIM 卡並允許「電話」權限。")
+        CheckBox(this).apply {
+            text = "允許真的撥 119（正式交給長輩使用時才打開）"
+            setTextColor(INK)
+            isChecked = prefs.real119
+            setOnCheckedChangeListener { box, on ->
+                if (!on) return@setOnCheckedChangeListener
+                // 打開前再確認一次，避免測試時不小心撥到真的急難專線
+                AlertDialog.Builder(this@SettingsActivity)
+                    .setTitle("確定要允許真的撥 119？")
+                    .setMessage("打開後，警報畫面的「打 119」會真的撥給消防局（沒有 SIM 卡也撥得出去）。\n\n測試、展示期間請保持關閉。")
+                    .setPositiveButton("確定允許", null)
+                    .setNegativeButton("取消") { _, _ -> box.isChecked = false }
+                    .setOnCancelListener { box.isChecked = false }
+                    .show()
+            }
+            col.addView(this); saves += { prefs.real119 = isChecked }
+        }
+        hint("關閉時（預設）是測試模式：按「打 119」只會說「測試模式，沒有真的撥打」，並記在事件報告裡。")
 
         title("專用裝置")
         check("螢幕固定（長者無法跳出 App）", { prefs.kioskLock }, { prefs.kioskLock = it })
         hint("要開機直接進入：系統設定 → 應用程式 → 預設應用程式 → 主畫面，選「Neara 照護機器人」。")
 
-        col.addView(Button(this).apply {
+        // ================================================================ 儲存
+        main.addView(Button(this).apply {
             text = "儲存"
             setOnClickListener {
                 saves.forEach { it() }
@@ -180,6 +221,22 @@ class SettingsActivity : AppCompatActivity() {
                 Toast.makeText(this@SettingsActivity, "已儲存，部分設定重開 App 後生效", Toast.LENGTH_SHORT).show()
                 finish()
             }
-        })
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = 48 })
+        advRef = adv
+    }
+
+    private var advRef: View? = null
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("advanced", advRef?.visibility == View.VISIBLE)
+    }
+
+    /** 人臉辨識嚴格度只在家屬同意後才有意義。 */
+    private fun faceThresholdVisible() = prefs.faceConsent
+
+    companion object {
+        // 品牌色（跟家屬 App 同一套）
+        private val INK = Color.parseColor("#1D2B2A")
+        private val MUTED = Color.parseColor("#5B6B68")
     }
 }

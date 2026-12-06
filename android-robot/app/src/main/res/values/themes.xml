@@ -6,4 +6,22 @@
         <item name="android:windowBackground">#10201E</item>
         <item name="android:statusBarColor">#10201E</item>
     </style>
+
+    <!-- 設定頁：淺色（奶油白底、深墨綠字），跟家屬 App 同一套品牌色；表情臉主畫面維持深色 -->
+    <style name="Theme.Neara.Settings" parent="Theme.MaterialComponents.Light.NoActionBar">
+        <item name="colorPrimary">#1F6F66</item>
+        <item name="colorPrimaryVariant">#174F49</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSecondary">#1F6F66</item>
+        <item name="colorOnSecondary">#FFFFFF</item>
+        <item name="colorControlNormal">#5B6B68</item>
+        <item name="colorControlActivated">#1F6F66</item>
+        <item name="android:colorBackground">#FBF8F3</item>
+        <item name="android:windowBackground">#FBF8F3</item>
+        <item name="android:textColorPrimary">#1D2B2A</item>
+        <item name="android:textColorSecondary">#5B6B68</item>
+        <item name="android:textColorHint">#8A9794</item>
+        <item name="android:statusBarColor">#FBF8F3</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
 </resources>
