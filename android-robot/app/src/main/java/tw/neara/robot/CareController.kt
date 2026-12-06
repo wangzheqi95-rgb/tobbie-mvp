@@ -70,6 +70,8 @@ class CareController(
     private val snapshot: () -> Bitmap?,
 ) {
     var chassis: Chassis = NoChassis()
+    /** 實際用的是前鏡頭（畫面左右相反）。設定要前鏡頭但手機沒有時，會改用後鏡頭。 */
+    @Volatile var frontCamera = prefs.useFrontCamera
     private val detector = FallDetector()
     private val ring = PoseRing()
     private val alarmSound = AlarmSound()
@@ -231,7 +233,7 @@ class CareController(
 
     private fun dirFor(px: Double): Char? {
         var d = when { px < 0.4 -> 'L'; px > 0.6 -> 'R'; else -> null }
-        if (prefs.useFrontCamera && d != null) d = if (d == 'L') 'R' else 'L' // 前鏡頭畫面左右相反
+        if (frontCamera && d != null) d = if (d == 'L') 'R' else 'L' // 前鏡頭畫面左右相反
         if (prefs.swapLR && d != null) d = if (d == 'L') 'R' else 'L'
         return d
     }

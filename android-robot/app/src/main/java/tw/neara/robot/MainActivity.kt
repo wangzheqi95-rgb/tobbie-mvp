@@ -355,10 +355,27 @@ class MainActivity : AppCompatActivity(), CareUi {
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                 .build()
             analysis.setAnalyzer(cameraExec) { proxy -> analyzer?.analyze(proxy) ?: proxy.close() }
-            val selector = if (prefs.useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-            overlay.mirror = prefs.useFrontCamera
-            provider.unbindAll()
-            provider.bindToLifecycle(this, selector, preview, analysis)
+            // 設定的鏡頭沒有（例如模擬器、某些手機沒有前鏡頭）就改用另一顆；兩顆都沒有也不閃退，只是無法偵測
+            val front = CameraSelector.DEFAULT_FRONT_CAMERA; val back = CameraSelector.DEFAULT_BACK_CAMERA
+            val has = { s: CameraSelector -> runCatching { provider.hasCamera(s) }.getOrDefault(false) }
+            val want = if (prefs.useFrontCamera) front else back
+            val other = if (prefs.useFrontCamera) back else front
+            val selector = when {
+                has(want) -> want
+                has(other) -> other.also { log("找不到${if (prefs.useFrontCamera) "前" else "後"}鏡頭，改用另一顆") }
+                else -> null
+            }
+            if (selector == null) {
+                log("這支手機沒有可用的鏡頭：跌倒偵測無法運作")
+                bubble("找不到鏡頭，請聯絡安裝人員。")
+                return@addListener
+            }
+            overlay.mirror = selector == front
+            care.frontCamera = selector == front
+            runCatching {
+                provider.unbindAll()
+                provider.bindToLifecycle(this, selector, preview, analysis)
+            }.onFailure { log("鏡頭無法啟動：${it.message}"); bubble("鏡頭無法啟動，請聯絡安裝人員。") }
         }, ContextCompat.getMainExecutor(this))
     }
 
