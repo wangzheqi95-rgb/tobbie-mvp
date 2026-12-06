@@ -62,6 +62,8 @@ function validateIncident(body, deviceId) {
     resolved: Number.isFinite(body.resolved) ? body.resolved : null,
     resolvedBy: body.resolvedBy ? String(body.resolvedBy).slice(0, 80) : null,
     chassis: String(body.chassis || ""),
+    // 測試事件（機器人在「暫停」中、或按「模擬跌倒」）：照樣記錄，但不通知任何人
+    test: body.test === true || body.reason === "TEST",
     dialog: (body.dialog || []).slice(0, 50).map((d) => ({ t: Number(d.t) || 0, who: String(d.who || "").slice(0, 40), text: String(d.text || "").slice(0, 500) })),
   };
   const full = { ...body };
@@ -71,6 +73,7 @@ function validateIncident(body, deviceId) {
 
 /** 依事件狀態決定要發什麼通知（null = 不通知）。 */
 function notificationFor(prev, next, elderName) {
+  if (next && next.test) return null; // 測試事件不通知
   const who = elderName || "長者";
   const was = prev ? prev.outcome : null;
   if (!prev) {

@@ -15,9 +15,9 @@ data class FollowConfig(
     val hfovDeg: Double = 60.0,           // 鏡頭水平視角（手機前鏡頭大約 60–70°）
     val turnDegPerSec: Double = 60.0,     // 底盤轉速（S6 遙控 60°/秒）
     val minTurnMs: Int = 150, val maxTurnMs: Int = 1500,
-    val farTorso: Double = 0.12,          // 軀幹（肩到髖）不到畫面高度 12% → 太遠，往前
+    val farTorso: Double = 0.20,          // 軀幹（肩到髖）不到畫面高度 20% → 離超過約 2 公尺，往前（設定頁可調）
     val nearTorso: Double = 0.30,         // 超過 30% → 很近，不再前進
-    val approachMs: Int = 1500,           // 每次往前 1.5 秒（0.1 m/s ≈ 15 公分）
+    val approachMs: Int = 2000,           // 每次往前 2 秒（0.15 m/s ≈ 30 公分）
     val minGapMs: Long = 4000,            // 兩次動作至少隔 4 秒
     val lostAfterMs: Long = 3000,         // 人不見 3 秒才開始找
     val searchTurnMs: Int = 800, val maxSearch: Int = 3,
@@ -73,3 +73,10 @@ fun torsoRatio(p: Pose, minVis: Float = 0.3f): Double? {
     val shX = (p[11].x + p[12].x) / 2.0; val hpX = (p[23].x + p[24].x) / 2.0
     return kotlin.math.hypot(hpX - shX, hpY - shY)
 }
+
+/**
+ * 要跟的人：肩膀和髖部都看得很清楚（可信度 ≥ minVis）的才算，避免把椅子、衣服、海報當成人；
+ * 好幾個人的時候跟最近的（軀幹最大）。都不夠清楚就回傳 null（當作沒看到人）。
+ */
+fun followTarget(poses: List<Pose>, minVis: Float = 0.6f): Pose? =
+    poses.mapNotNull { p -> torsoRatio(p, minVis)?.let { p to it } }.maxByOrNull { it.second }?.first

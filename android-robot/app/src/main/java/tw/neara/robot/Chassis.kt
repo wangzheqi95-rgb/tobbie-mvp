@@ -38,6 +38,11 @@ interface Chassis {
     suspend fun forward(ms: Int) {}
     suspend fun stop() {}
     suspend fun dock() {}
+    /** 底盤本身的語音音量（S6 才有）；null＝沒有這個功能。 */
+    suspend fun volume(): Int? = null
+    suspend fun setVolume(v: Int) {}
+    /** 馬上結束遙控（暫停時用）。 */
+    suspend fun endRemote() {}
     fun close() {}
 
     companion object {
@@ -74,7 +79,10 @@ class S6Chassis(ip: String, tokenHex: String) : Chassis {
         val sign = if (dir == 'L') 1.0 else -1.0
         io { s6.remoteMove(sign * RoborockS6.TURN_DEG_PER_SEC, 0.0, ms) }
     }
-    override suspend fun forward(ms: Int) { io { s6.remoteMove(0.0, 0.1, ms) } }
+    override suspend fun forward(ms: Int) { io { s6.remoteMove(0.0, RoborockS6.MAX_VELOCITY, ms) } } // 0.15 m/s
+    override suspend fun volume(): Int? = io { s6.soundVolume() }
+    override suspend fun setVolume(v: Int) { io { s6.setSoundVolume(v) } }
+    override suspend fun endRemote() { io { s6.endRc() } }
     override suspend fun stop() { io { s6.pause() } }
     override suspend fun dock() { io { s6.dock() } }
     override suspend fun navigate(dir: Char?, turnMs: Int, approachMs: Int) {

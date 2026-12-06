@@ -184,6 +184,9 @@ class RoborockS6(private val send: (String, String) -> String, private val clock
     @Synchronized fun pause() { endRc(); send("app_pause", "[]") }
     @Synchronized fun dock() { endRc(); send("app_charge", "[]") }
     fun findMe() { send("find_me", "[\"\"]") }
+    /** S6 本身的語音音量（0–100）。 */
+    fun soundVolume(): Int? = Regex("\"result\"\\s*:\\s*\\[\\s*(\\d+)").find(send("get_sound_volume", "[]"))?.groupValues?.get(1)?.toInt()
+    fun setSoundVolume(v: Int) { send("change_sound_volume", "[${v.coerceIn(0, 100)}]") }
 
     /**
      * 遙控一個動作：rotationDegPerSec 正值左轉、負值右轉；velocity 正值前進。

@@ -163,6 +163,7 @@ class SettingsActivity : AppCompatActivity() {
         num("轉向時間（毫秒）", { prefs.turnMs }, { prefs.turnMs = it.toIntOrNull() ?: 800 })
         num("跌倒時靠近長者（毫秒，0＝不靠近，上限 3000）", { prefs.approachMs }, { prefs.approachMs = (it.toIntOrNull() ?: 1000).coerceIn(0, 3000) })
         check("左右對調（轉錯方向時勾選）", { prefs.swapLR }, { prefs.swapLR = it })
+        num("跟隨距離：長輩身體小於畫面高度幾 % 就往前（20 ≈ 2 公尺；數字越小，保持的距離越遠）", { prefs.followTorsoPct }, { prefs.followTorsoPct = (it.toIntOrNull() ?: 20).coerceIn(5, 60) })
 
         title("跌倒偵測")
         num("躺平持續幾秒才確認", { prefs.confirmSec }, { prefs.confirmSec = it.toFloatOrNull() ?: 3f })

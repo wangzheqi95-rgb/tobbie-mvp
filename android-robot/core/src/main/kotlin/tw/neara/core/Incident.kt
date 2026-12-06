@@ -46,6 +46,8 @@ class Incident(
     var resolvedMs: Long? = null
     var resolvedBy: String? = null
     var snapshotPath: String? = null
+    /** 測試事件（機器人暫停中或按「模擬跌倒」）：照樣記錄，後端不通知任何人。 */
+    var test = false
 
     fun say(who: String, text: String, now: Long) { synchronized(this) { dialogLines += DialogLine(now, who, text) } }
     fun addPost(f: PoseFrame) { synchronized(this) { postFrames += f } }
@@ -71,6 +73,7 @@ class Incident(
             "frameW" to frameW,
             "frameH" to frameH,
             "snapshotPath" to snapshotPath,
+            "test" to test,
             "dialog" to dialog,   // 複本
             "pre" to pre,
             "post" to post,       // 複本

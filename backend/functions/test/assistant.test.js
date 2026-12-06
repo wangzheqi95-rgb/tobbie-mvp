@@ -248,3 +248,15 @@ test("對話紀錄：家屬同意才記，存資料庫＋試算表，90 天後�
   await H.purgeExpired(d, async () => [], async (cutoff) => (await d.db.collection("devices").doc(devId).collection("chats").where("t", "<", cutoff).get()).docs);
   assert.equal(chats().length, 0);
 });
+
+test("測試事件（暫停中或模擬跌倒）：照樣記錄，不通知任何人", async () => {
+  const { f, d, devId } = await setup();
+  const base = { id: "NEARA-test-1", deviceId: devId, start: d.now(), outcome: "PENDING", reason: "LYING", test: true };
+  assert.equal(await H.onIncidentWritten(d, devId, null, base), null);
+  assert.equal(await H.onIncidentWritten(d, devId, base, { ...base, outcome: "ALERTED" }), null);
+  assert.notEqual(await H.onIncidentWritten(d, devId, null, { ...base, id: "NEARA-real-1", test: false }), null, "正式事件照常通知");
+  const C = require("../lib/core");
+  const v = C.validateIncident({ schema: "neara.incident.v1", id: "NEARA-test-2", deviceId: devId, reason: "TEST", outcome: "ALERTED", start: 1 }, devId);
+  assert.equal(v.summary.test, true);
+  assert.equal(C.notificationFor(null, v.summary, "王阿嬤"), null);
+});

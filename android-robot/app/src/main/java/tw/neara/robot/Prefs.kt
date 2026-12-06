@@ -24,6 +24,9 @@ class Prefs(ctx: Context) {
     var approachMs: Int by int("approachMs", 1000)
     var swapLR: Boolean by bool("swapLR", false)
     var follow: Boolean by bool("follow", true)                // 平常跟著長輩轉向、靠近（S6；Tobbie 只轉向）
+    var followTorsoPct: Int by int("followTorsoPct", 20)       // 長輩身體（軀幹）小於畫面高度幾 % 就往前（20 ≈ 2 公尺）
+    var chassisPaused: Boolean by bool("chassisPaused", false) // 暫停底盤（維護面板）：S6 不動、關掉 S6 語音；跌倒照常偵測但不通知
+    var s6SavedVolume: Int by int("s6SavedVolume", 50)         // 暫停前 S6 的語音音量（恢復時還原）
     var useFrontCamera: Boolean by bool("frontCamera2", true)  // 前鏡頭：跟表情臉同一面，看著長輩（換過 key，舊設定一律改成前鏡頭）
     var confirmSec: Float by float("confirmSec", 3f)
     var requireFastFall: Boolean by bool("fastFall", true)

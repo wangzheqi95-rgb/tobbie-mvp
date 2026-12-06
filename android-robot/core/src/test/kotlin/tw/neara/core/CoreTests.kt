@@ -130,6 +130,14 @@ private fun followTests() {
         check("人太遠（軀幹小）→ 往前", f.update(0.5, 0.08, false, 10_000) is FollowMove.Forward)
         check("夠近就不前進", f.update(0.5, 0.35, false, 20_000) == null)
         check("躺著不靠近", FollowPlanner().update(0.5, 0.05, true, 10_000) == null)
+        check("約 2 公尺（軀幹 18%）→ 往前", FollowPlanner().update(0.5, 0.18, false, 10_000) is FollowMove.Forward)
+    }
+    run {
+        val clear = pose(0.30f to 0.30f, 0.30f to 0.50f)             // 軀幹 20%
+        val near = pose(0.70f to 0.20f, 0.70f to 0.55f)              // 軀幹 35%（比較近）
+        val blurry = pose(0.50f to 0.20f, 0.50f to 0.70f, vis = 0.4f) // 看不清楚（像椅子、衣服）
+        check("跟隨對象：看不清楚的不算人", followTarget(listOf(blurry)) == null)
+        check("跟隨對象：好幾個人跟最近的", followTarget(listOf(clear, blurry, near)) === near)
     }
     run {
         val f = FollowPlanner()

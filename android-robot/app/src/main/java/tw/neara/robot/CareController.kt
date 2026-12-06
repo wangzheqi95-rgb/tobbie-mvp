@@ -24,6 +24,8 @@ import tw.neara.core.FallReason
 import tw.neara.core.FollowMove
 import tw.neara.core.FollowPlanner
 import tw.neara.core.torsoRatio
+import tw.neara.core.followTarget
+import tw.neara.core.FollowConfig
 import tw.neara.core.Incident
 import tw.neara.core.Lines
 import tw.neara.core.Observation
@@ -179,7 +181,7 @@ class CareController(
         recordPose(poses, t, aspect)
         val person = poses.firstOrNull { measure(it, aspect, 0.3f) != null }
         tracker.update(person, aspect, t).forEach { onTrigger(it) }
-        follow(person, aspect, t)
+        follow(followTarget(poses), aspect, t) // 跟隨只跟看得很清楚的人（避免把東西當成人）
         if (waitUpright && t > waitUprightUntil) waitUpright = false
         val armed = state in setOf(CareState.MONITOR, CareState.SUSPECT, CareState.CHAT) && t > cooldownUntil && !waitUpright
         when (val o = detector.update(poses, t, aspect, armed)) {
@@ -195,7 +197,9 @@ class CareController(
 
     /** 平常（監測、冷卻、聊天）跟著長輩轉向、靠近；跌倒詢問與警報時不動，交給跌倒流程。 */
     private fun follow(person: Pose?, aspect: Double, t: Long) {
-        if (!prefs.follow || chassis is NoChassis || inCall) return
+        if (!prefs.follow || chassis is NoChassis || inCall || prefs.chassisPaused) return
+        val far = prefs.followTorsoPct.coerceIn(5, 60) / 100.0
+        if (follower.cfg.farTorso != far) follower.cfg = FollowConfig(farTorso = far, nearTorso = maxOf(far + 0.1, 0.3))
         if (state !in setOf(CareState.MONITOR, CareState.COOLDOWN, CareState.CHAT)) { follower.pause(t); return }
         val m = person?.let { measure(it, aspect, 0.3f) }
         val move = follower.update(m?.hipX, person?.let { torsoRatio(it) }, tracker.activity == Activity.LYING, t) ?: return
@@ -233,7 +237,7 @@ class CareController(
 
     private fun dirFor(px: Double): Char? {
         var d = when { px < 0.4 -> 'L'; px > 0.6 -> 'R'; else -> null }
-        if (frontCamera && d != null) d = if (d == 'L') 'R' else 'L' // 前鏡頭畫面左右相反
+        // 分析用的畫面沒有鏡像：人在畫面左邊＝在機器人左邊（2026-12-06 實測：之前前鏡頭多對調一次，轉反了）
         if (prefs.swapLR && d != null) d = if (d == 'L') 'R' else 'L'
         return d
     }
@@ -252,6 +256,7 @@ class CareController(
         val t = now()
         val inc = Incident(Incident.newId(prefs.deviceId, t), prefs.deviceId, reason, t,
             detector.lastWellMs.takeIf { it > 0 }, prefs.profile, chassis.name, frameW, frameH, ring.snapshot())
+        inc.test = prefs.chassisPaused || reason == FallReason.TEST // 暫停中或模擬跌倒：照樣記錄，不通知家人
         val jpeg = withContext(Dispatchers.Default) { snapshot()?.let { jpegOf(it) } }
         incident = inc; collecting += inc
         cloud.saveIncident(inc, jpeg, isNew = true)
@@ -265,8 +270,10 @@ class CareController(
         } else {
             // NAVIGATE：最多 8 秒，失敗也照常往下問
             ui.info("前往長者身邊…")
-            val moved = withTimeoutOrNull(8000) { runCatching { chassis.navigate(dir, prefs.turnMs, prefs.approachMs) }.isSuccess }
-            if (moved != true) ui.log("底盤移動失敗或逾時（流程照常進行）")
+            if (!prefs.chassisPaused) { // 暫停中底盤不動
+                val moved = withTimeoutOrNull(8000) { runCatching { chassis.navigate(dir, prefs.turnMs, prefs.approachMs) }.isSuccess }
+                if (moved != true) ui.log("底盤移動失敗或逾時（流程照常進行）")
+            }
 
             // CONFIRM：最多問兩次；長輩也可以直接按畫面上的按鈕回答
             setState(CareState.CONFIRM)
@@ -303,15 +310,19 @@ class CareController(
         setState(CareState.ALERT)
         inc.close(Outcome.ALERTED, now())
         cloud.saveIncident(inc, null, false) // 後端收到 ALERTED 會立刻通知家屬與守護中心
-        ui.alarm(true, if (cloud.enabled) "已通知家屬與守護中心" else "尚未設定雲端後端：只在本機警報")
+        ui.alarm(true, when {
+            inc.test -> "測試中：沒有通知家人（維護面板可恢復）"
+            cloud.enabled -> "已通知家屬與守護中心"
+            else -> "尚未設定雲端後端：只在本機警報"
+        })
         if (state == CareState.ALERT) alarmSound.start()
-        scope.launch { runCatching { chassis.alarm(dir, prefs.turnMs) } }
+        if (!prefs.chassisPaused) scope.launch { runCatching { chassis.alarm(dir, prefs.turnMs) } }
         val msg = Lines.alarm(name)
         ui.bubble(msg); inc.say("機器人", msg, now()); voice.speak(msg)
         if (state != CareState.ALERT) return // 講話途中已經按了「我沒事了」或被解除
         // 自動撥號：先撥第 1 位，之後由心跳每 10 秒檢查要不要撥下一位
         ackedBy = null
-        callList = if (prefs.autoCall) cloud.callList() else emptyList()
+        callList = if (prefs.autoCall && !inc.test) cloud.callList() else emptyList() // 測試事件不打電話給家人
         callPlan = CallPlan(callList.size)
         callTick(inc)
         // 警報期間每 5 分鐘安撫一次（家人接手時另外說一次），直到有人解除

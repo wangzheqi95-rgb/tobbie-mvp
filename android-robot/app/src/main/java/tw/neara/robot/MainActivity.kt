@@ -76,6 +76,9 @@ class MainActivity : AppCompatActivity(), CareUi {
     private lateinit var infoView: TextView
     private lateinit var debugPairing: TextView
     private lateinit var overlay: OverlayView
+    private lateinit var chassisStatus: TextView
+    private lateinit var btnPause: Button
+    private var chassisState = "—"
 
     private var current = CareState.IDLE
     private var bubbleText: String? = null
@@ -144,6 +147,9 @@ class MainActivity : AppCompatActivity(), CareUi {
         findViewById<Button>(R.id.btnCloseDebug).setOnClickListener { debugLayer.visibility = View.GONE }
         findViewById<Button>(R.id.btnTest).setOnClickListener { if (started) { debugLayer.visibility = View.GONE; care.testFall() } }
         findViewById<Button>(R.id.btnSettings).setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
+        chassisStatus = findViewById(R.id.chassisStatus)
+        btnPause = findViewById(R.id.btnPause)
+        btnPause.setOnClickListener { setChassisPaused(!prefs.chassisPaused) }
 
         // 視訊來電：推播（FCM）或心跳都會送到這裡
         lifecycleScope.launch { CallBus.calls.collect { onIncoming(it) } }
@@ -351,11 +357,43 @@ class MainActivity : AppCompatActivity(), CareUi {
     private fun connectChassis() {
         val ch = Chassis.create(this, prefs)
         care.chassis = ch
-        if (ch is NoChassis) return
+        if (ch is NoChassis) { showChassis("沒有底盤（只用手機）"); return }
+        showChassis("${ch.name} 連線中…")
         lifecycleScope.launch {
             runCatching { ch.connect() }
-                .onSuccess { log("${ch.name} 已連線") }
-                .onFailure { log("${ch.name} 連線失敗：${it.message}") }
+                .onSuccess {
+                    log("${ch.name} 已連線"); showChassis("${ch.name} 已連線")
+                    if (prefs.chassisPaused) runCatching { ch.endRemote(); ch.setVolume(0) } // 重開 App 時還是暫停中
+                }
+                .onFailure { log("${ch.name} 連線失敗：${it.message}"); showChassis("${ch.name} 連線失敗：${it.message}") }
+        }
+    }
+
+    /** 維護面板固定顯示底盤狀態，加上暫停中與否。 */
+    private fun showChassis(state: String) = runOnUiThread {
+        chassisState = state
+        chassisStatus.text = "底盤：$state" + if (prefs.chassisPaused) "（暫停中：不動、S6 不說話、跌倒不通知家人）" else ""
+        btnPause.text = if (prefs.chassisPaused) "恢復底盤" else "暫停底盤"
+    }
+
+    /**
+     * 暫停底盤（調整 App、測試時用）：S6 不動、關掉 S6 本身的語音；跌倒照常偵測，但不通知家人、不打電話。
+     * 重開 App 也維持暫停，要按「恢復底盤」才恢復（S6 音量還原成暫停前的）。
+     */
+    private fun setChassisPaused(paused: Boolean) {
+        prefs.chassisPaused = paused
+        val ch = care.chassis
+        lifecycleScope.launch {
+            if (paused) {
+                runCatching { ch.endRemote() }
+                runCatching { ch.volume()?.let { if (it > 0) prefs.s6SavedVolume = it }; ch.setVolume(0) }
+                    .onFailure { log("關掉 S6 語音失敗：${it.message}") }
+                log("底盤已暫停")
+            } else {
+                runCatching { ch.setVolume(prefs.s6SavedVolume.coerceIn(10, 100)) }.onFailure { log("恢復 S6 音量失敗：${it.message}") }
+                log("底盤已恢復")
+            }
+            showChassis(chassisState)
         }
     }
 
