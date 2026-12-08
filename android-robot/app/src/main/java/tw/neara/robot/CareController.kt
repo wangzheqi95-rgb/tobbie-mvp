@@ -56,6 +56,8 @@ interface CareUi {
     fun paired(yes: Boolean) {}
     /** 即時語音要用麥克風（true）／用完了（false）：離線喚醒詞要讓出麥克風。 */
     fun micBusy(busy: Boolean) {}
+    /** 聽到名字：馬上給一個提示音。 */
+    fun wakeHeard() {}
 }
 
 /**
@@ -207,13 +209,15 @@ class CareController(
         val back = prefs.followBackUp
         if (follower.cfg.farTorso != far || follower.cfg.backEnabled != back)
             follower.cfg = FollowConfig(farTorso = far, nearTorso = maxOf(far + 0.1, 0.3), backTorso = maxOf(far + 0.15, 0.40), backEnabled = back)
-        if (state !in setOf(CareState.MONITOR, CareState.COOLDOWN, CareState.CHAT)) { follower.pause(t); return }
+        // 聊天中底盤不動：輪子的聲音離麥克風太近，會蓋過長輩說話
+        if (state !in setOf(CareState.MONITOR, CareState.COOLDOWN)) { follower.pause(t); return }
         val m = person?.let { measure(it, aspect, 0.3f) }
         val move = follower.update(m?.hipX, person?.let { torsoRatio(it) }, tracker.activity == Activity.LYING, t) ?: return
         if (moving) return
         moving = true
         scope.launch {
             try {
+                android.util.Log.i(TAG, "跟隨動作：$move")
                 when (move) {
                     is FollowMove.Turn -> dirFor(if (move.side == 'L') 0.0 else 1.0)?.let { chassis.turn(it, move.ms) }
                     is FollowMove.Forward -> chassis.forward(move.ms)
@@ -483,6 +487,7 @@ class CareController(
     /** 離線聽到「小安」：開始聊天（第一句改成「我在！」）。 */
     fun onWakeWord() {
         if (state == CareState.CHAT || inCall) return
+        ui.wakeHeard() // 馬上「叮」一聲，讓長輩知道聽到了（即時語音連線要幾秒）
         if (state == CareState.COOLDOWN) setState(CareState.MONITOR)
         startChat("叫了名字", "我在！${name}，怎麼了？")
     }

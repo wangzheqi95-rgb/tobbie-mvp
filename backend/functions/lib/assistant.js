@@ -101,7 +101,11 @@ const TOOLS = [{
  */
 function assistantPrompt(name, ctx) {
   const rules = { ...C.DEFAULT_AI_RULES, ...(ctx.rules || {}) };
-  const contacts = (ctx.contacts || []).map((c) => `${c.name}（${c.relation}）`).join("、") || "（還沒有家人加入）";
+  // 標明每位家人能不能打電話、傳 LINE，AI 才不會答應做不到的事
+  const contacts = (ctx.contacts || []).map((c) => {
+    const can = [c.phone === false ? "沒有電話號碼" : null, c.line === false ? "還沒綁 LINE，不能傳 LINE" : c.line ? "已綁 LINE" : null].filter(Boolean);
+    return `${c.name}（${c.relation}${can.length ? "，" + can.join("，") : ""}）`;
+  }).join("、") || "（還沒有家人加入）";
   const reminders = (ctx.reminders || []).map((r) => `${r.repeat === "daily" ? "每天" : r.date || ""} ${String(r.hour).padStart(2, "0")}:${String(r.minute).padStart(2, "0")} ${r.text}`).join("；") || "（沒有）";
   const notes = String(ctx.notes || "").trim();
   return [

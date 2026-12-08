@@ -153,6 +153,13 @@ class MainActivity : AppCompatActivity(), CareUi {
         voiceStatus = findViewById(R.id.voiceStatus)
         btnPause = findViewById(R.id.btnPause)
         btnPause.setOnClickListener { setChassisPaused(!prefs.chassisPaused) }
+        // 方向測試（後面要淨空）：日誌會記下送出的是前進還是後退，對照 S6 實際往哪走
+        findViewById<Button>(R.id.btnTestFwd).setOnClickListener {
+            log("測試：送出「前進 1 秒」"); lifecycleScope.launch { runCatching { care.chassis.forward(1000) }.onFailure { log("前進失敗：${it.message}") } }
+        }
+        findViewById<Button>(R.id.btnTestBack).setOnClickListener {
+            log("測試：送出「後退 1 秒」"); lifecycleScope.launch { runCatching { care.chassis.backward(1000) }.onFailure { log("後退失敗：${it.message}") } }
+        }
 
         // 視訊來電：推播（FCM）或心跳都會送到這裡
         lifecycleScope.launch { CallBus.calls.collect { onIncoming(it) } }
@@ -523,6 +530,14 @@ class MainActivity : AppCompatActivity(), CareUi {
     @Volatile private var liveBusy = false
     private fun micTaken() = voiceBusy || liveBusy || care.inCall
     override fun micBusy(busy: Boolean) = runOnUiThread { liveBusy = busy; wake?.pause(micTaken()) }
+    override fun wakeHeard() {
+        runCatching {
+            val t = android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 70)
+            t.startTone(android.media.ToneGenerator.TONE_PROP_ACK, 200)
+            lifecycleScope.launch { delay(400); t.release() }
+        }
+        runOnUiThread { info("聽到了，連線中…") }
+    }
 
     override fun paired(yes: Boolean) = runOnUiThread {
         if (isPaired == yes) return@runOnUiThread

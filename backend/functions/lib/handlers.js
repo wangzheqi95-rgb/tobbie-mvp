@@ -241,7 +241,7 @@ async function chatContext(deps, dev, body) {
     .map((r) => ({ text: r.text.slice(0, 30), hour: Number(r.hour) || 0, minute: Number(r.minute) || 0, repeat: r.repeat === "once" ? "once" : "daily", date: r.date || null }));
   const now = A.taipeiNow(deps.now());
   const ctx = {
-    now, city, contacts: contacts.map((c) => ({ name: c.name, relation: c.relation })), reminders,
+    now, city, contacts: contacts.map((c) => ({ name: c.name, relation: c.relation, line: c.hasLine, phone: !!c.phone })), reminders,
     rules: await aiRulesOf(deps), notes: String(dev.data.aiNotes || "").slice(0, C.AI_NOTES_MAX),
   };
   const weather = (day) => (deps.weather ? deps.weather(city, day, now) : Promise.resolve("天氣功能還沒設定好，請家人幫忙設定喔。"));

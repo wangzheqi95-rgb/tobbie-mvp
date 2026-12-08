@@ -48,8 +48,9 @@ export function makeDeps(env, fetchFn = fetch) {
     sheetAppend: env.CHAT_SHEET_ID ? (row) => sheetAppend(env, env.CHAT_SHEET_ID, row, fetchFn) : null,
     sheetPurge: env.CHAT_SHEET_ID ? (cutoff) => sheetPurge(env, env.CHAT_SHEET_ID, cutoff, fetchFn) : null,
     // 即時語音：用 Gemini 金鑰換臨時通行證（金鑰不離開後端）
-    liveToken: env.GEMINI_KEY ? (setup) => liveToken(env, setup, fetchFn) : null,
-    liveModels: env.LIVE_MODEL ? [env.LIVE_MODEL, ...A.LIVE_MODELS.filter((m) => m !== env.LIVE_MODEL)] : A.LIVE_MODELS,
+    // 記住上次能用的模型，下次直接先試它（少一次失敗的來回，叫名字後回應比較快）
+    liveToken: env.GEMINI_KEY ? async (setup) => { const t = await liveToken(env, setup, fetchFn); liveModelOk = setup.model.replace(/^models\//, ""); return t; } : null,
+    liveModels: [...new Set([liveModelOk, env.LIVE_MODEL, ...A.LIVE_MODELS].filter(Boolean))],
     sendPush: (tokens, msg) => sendPush(env, tokens, msg, fetchFn),
     sendLine: (to, text) => sendLine(env, to, text, fetchFn),
     sendRobotPush: (token, data) => sendRobotPush(env, token, data, fetchFn),
@@ -72,6 +73,8 @@ export function makeDeps(env, fetchFn = fetch) {
  * 換一張即時語音的臨時通行證：只能開一次連線、2 分鐘內要連上、最長 30 分鐘；設定整份鎖在通行證裡。
  * Google 文件的寫法有兩種（REST 的 bidiGenerateContentSetup／SDK 的 liveConnectConstraints），第一種被拒絕就試第二種。
  */
+let liveModelOk = null; // 同一個 Worker 執行個體內記住
+
 export async function liveToken(env, setup, fetchFn = fetch, nowMs = Date.now()) {
   const iso = (ms) => new Date(ms).toISOString();
   const base = { uses: 1, expireTime: iso(nowMs + 30 * 60_000), newSessionExpireTime: iso(nowMs + 2 * 60_000) };

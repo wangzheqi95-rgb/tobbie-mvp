@@ -71,11 +71,17 @@ test("聊天：一般聊天照舊，系統資訊帶入時間、家人、提醒�
   assert.equal(r.reply, "王阿嬤好～");
   assert.equal(r.action, undefined);
   assert.equal(f.lastCtx.city, "臺中市");
-  assert.deepEqual(f.lastCtx.contacts, [{ name: "大明", relation: "兒子" }, { name: "小美", relation: "女兒" }]);
+  assert.deepEqual(f.lastCtx.contacts.map((c) => [c.name, c.relation]), [["大明", "兒子"], ["小美", "女兒"]]);
   assert.equal(f.lastCtx.reminders[0].text, "吃藥");
   assert.match(f.lastCtx.now.text, /2026年12月6日/);
   const prompt = A.assistantPrompt("王阿嬤", f.lastCtx);
-  assert.match(prompt, /大明（兒子）、小美（女兒）/);
+  // 每位家人標明能不能傳 LINE（AI 才不會答應做不到的事）
+  const line = Object.fromEntries(f.lastCtx.contacts.map((c) => [c.name, c.line]));
+  assert.match(prompt, line["小美"] ? /小美（女兒，已綁 LINE）/ : /小美（女兒，還沒綁 LINE，不能傳 LINE）/);
+  assert.match(prompt, line["大明"] ? /大明（兒子(，[^）]*)?已綁 LINE）/ : /大明（兒子(，[^）]*)?還沒綁 LINE/);
+  // 固定規則：只能做哪些事、不能播音樂
+  assert.match(prompt, /不能播放音樂/);
+  assert.match(prompt, /我還不會這個/);
   assert.match(prompt, /每天 08:00 吃藥/);
 });
 

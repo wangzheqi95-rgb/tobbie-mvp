@@ -64,20 +64,26 @@ class WakeListener(
     private val listener = object : RecognitionListener {
         override fun onResult(hypothesis: String?) = handle(hypothesis, "text")
         override fun onFinalResult(hypothesis: String?) = handle(hypothesis, "text")
-        override fun onPartialResult(hypothesis: String?) {}
+        // 句子還沒結束就先比對：聽到「小安」馬上回應，不用等它判斷句子說完（反應快約 0.5～1 秒）
+        override fun onPartialResult(hypothesis: String?) = handle(hypothesis, "partial")
         override fun onError(e: Exception?) { log("離線語音錯誤：${e?.message}"); pause(true); pause(false) }
         override fun onTimeout() { pause(true); pause(false) }
     }
 
+    @Volatile private var lastFireAt = 0L
+
     private fun handle(json: String?, key: String) {
         if (json == null || paused) return
         val heard = runCatching { JSONObject(json).optString(key) }.getOrDefault("").replace(" ", "")
-        if (heard.isBlank()) return
+        if (heard.isBlank() || heard == "[unk]" && key == "partial") return
+        // 同一句話的「說到一半」和「說完」都會比對到，3 秒內只算一次
+        val now = System.currentTimeMillis()
+        if (now - lastFireAt < 3000) return
         // 除錯用：記下聽到什麼（只在這支手機的日誌，不上傳）。只會是喚醒詞、緊急詞或 [unk]（聽不懂的聲音），不會有其他對話內容
         android.util.Log.i(CareController.TAG, "離線語音聽到：$heard（要找「$wake」）")
         when {
-            heard.contains(wake) -> onWake()
-            else -> EMERGENCY.firstOrNull { heard.contains(it) }?.let { onEmergency(it) }
+            heard.contains(wake) -> { lastFireAt = now; onWake() }
+            else -> EMERGENCY.firstOrNull { heard.contains(it) }?.let { lastFireAt = now; onEmergency(it) }
         }
     }
 
