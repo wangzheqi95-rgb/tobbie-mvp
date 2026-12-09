@@ -141,6 +141,14 @@ class MainActivity : AppCompatActivity(), CareUi {
         cloud = Cloud(prefs, filesDir)
         care = CareController(lifecycleScope, prefs, voice, cloud, this, HealthSync(this, prefs)) { analyzer?.lastBitmap }
         care.liveFactory = { info, ev -> LiveChat(this, info, ev) }
+        // 確認「是不是人」的分割模型（背景載入，載不到就照舊只用骨架）
+        lifecycleScope.launch(Dispatchers.Default) {
+            val seg = PersonSegmenter.create(this@MainActivity)
+            withContext(Dispatchers.Main) {
+                care.segmenter = seg
+                log(if (seg != null) "人像確認模型已載入" else "人像確認模型載入失敗，暫時只用骨架判斷")
+            }
+        }
 
         btnLeft.setOnClickListener { onFaceButton(buttonsFor(current).first) }
         btnRight.setOnClickListener { onFaceButton(buttonsFor(current).second) }
@@ -636,7 +644,7 @@ class MainActivity : AppCompatActivity(), CareUi {
         flash?.cancel()
         phone?.stop()
         care.chassis.closeAndRestore(prefs.s6SavedVolume.coerceIn(10, 100)) // App 關閉：S6 音量還原
-        care.stop(); wake?.close(); voice.shutdown(); analyzer?.close(); cameraExec.shutdown()
+        care.stop(); wake?.close(); voice.shutdown(); analyzer?.close(); cameraExec.shutdown(); care.segmenter?.close()
         super.onDestroy()
     }
 

@@ -15,6 +15,9 @@ private fun pose(sh: Pair<Float, Float>, hp: Pair<Float, Float>, vis: Float = 0.
     val lm = MutableList(33) { Landmark(0.3f, 0.5f, vis) }
     lm[11] = Landmark(sh.first - 0.03f, sh.second, vis); lm[12] = Landmark(sh.first + 0.03f, sh.second, vis)
     lm[23] = Landmark(hp.first - 0.03f, hp.second, vis); lm[24] = Landmark(hp.first + 0.03f, hp.second, vis)
+    // 頭（鼻子、兩耳）在肩膀往「頭的方向」延伸一點的位置
+    val hx = sh.first + (sh.first - hp.first) * 0.3f; val hy = sh.second + (sh.second - hp.second) * 0.3f
+    lm[0] = Landmark(hx, hy, vis); lm[7] = Landmark(hx - 0.02f, hy, vis); lm[8] = Landmark(hx + 0.02f, hy, vis)
     return lm
 }
 private val STAND = pose(0.25f to 0.30f, 0.25f to 0.60f)
@@ -276,6 +279,47 @@ fun main(args: Array<String>) {
     run {
         val blurry = pose(0.25f to 0.30f, 0.25f to 0.60f, vis = 0.5f)
         check("可信度 50%（不到 60%）不算人", FallDetector().update(listOf(blurry), 0, ASPECT, true) == Observation.NoPerson)
+    }
+    // ---- 確認是人：骨架比例＋分割模型（實機回報：還是常把東西當成人）
+    run {
+        check("正常站著的人比例 OK", PersonCheck.plausible(STAND, ASPECT))
+        val wide = STAND.toMutableList().also { it[11] = Landmark(0.05f, 0.30f); it[12] = Landmark(0.60f, 0.30f) }
+        check("肩寬比軀幹長很多（像橫的椅背）→ 不像人", !PersonCheck.plausible(wide, ASPECT))
+        val upside = pose(0.25f to 0.60f, 0.25f to 0.30f)
+        check("肩膀在髖部下面 → 不像人", !PersonCheck.plausible(upside, ASPECT))
+        val noseLow = STAND.toMutableList().also { it[0] = Landmark(0.25f, 0.45f) }
+        check("鼻子在肩膀下面 → 不像人", !PersonCheck.plausible(noseLow, ASPECT))
+        val side = STAND.toMutableList().also { it[11] = Landmark(0.25f, 0.30f); it[12] = Landmark(0.255f, 0.30f) }
+        check("側身（肩膀很窄）還是人", PersonCheck.plausible(side, ASPECT))
+        val noNose = STAND.toMutableList().also { it[0] = Landmark(0.3f, 0.9f, 0.1f) }
+        check("背對（看不到鼻子）還是人", PersonCheck.plausible(noNose, ASPECT))
+    }
+    run {
+        // 做一張假的分割結果：裁切範圍＝整個畫面，64×64
+        val crop = Box(0.0, 0.0, 1.0, 1.0); val n = 64
+        fun paint(head: Int, body: Int) = ByteArray(n * n) { i ->
+            val x = (i % n + 0.5) / n; val y = (i / n + 0.5) / n
+            when {
+                y in 0.10..0.30 && x in 0.15..0.35 -> head.toByte()
+                y in 0.30..0.60 && x in 0.15..0.35 -> body.toByte()
+                else -> PersonCheck.BG.toByte()
+            }
+        }
+        check("頭有頭髮、身體有衣服 → 是人", PersonCheck.segmentOk(paint(PersonCheck.HAIR, PersonCheck.CLOTHES), n, n, STAND, crop))
+        check("正面：頭有臉 → 是人", PersonCheck.segmentOk(paint(PersonCheck.FACE_SKIN, PersonCheck.CLOTHES), n, n, STAND, crop))
+        check("頭的位置沒有頭髮或臉（例如掛著的外套）→ 不是人", !PersonCheck.segmentOk(paint(PersonCheck.BG, PersonCheck.CLOTHES), n, n, STAND, crop))
+        check("身體位置是背景（例如椅子）→ 不是人", !PersonCheck.segmentOk(paint(PersonCheck.HAIR, PersonCheck.BG), n, n, STAND, crop))
+        val box = PersonCheck.cropBox(STAND)
+        check("裁切範圍包含頭和身體", box != null && box.t < 0.2 && box.b > 0.6 && box.l < 0.22 && box.r > 0.28, "$box")
+    }
+    run {
+        val v = PersonVerifier()
+        v.record(true, 0); check("通過 1 次還不算", !v.verified(100))
+        v.record(false, 400); v.record(true, 800); check("3 次有 2 次通過 → 確認", v.verified(900))
+        check("太久沒再確認 → 失效", !v.verified(20_000))
+        val d = FallDetector(); d.verifiedPerson = false
+        val f = feed(d, seq(0, 3000, listOf(STAND)) + seq(3000, 8000, listOf(LIE)))
+        check("分割模型沒確認是人 → 不判斷跌倒", f == null && !d.confirmed, "$f")
     }
 
     // ---- 骨架環形緩衝

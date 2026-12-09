@@ -33,6 +33,8 @@ import tw.neara.core.Lines
 import tw.neara.core.Observation
 import tw.neara.core.Outcome
 import tw.neara.core.Pose
+import tw.neara.core.PersonCheck
+import tw.neara.core.PersonVerifier
 import tw.neara.core.PoseFrame
 import tw.neara.core.PoseRing
 import tw.neara.core.Replies
@@ -185,9 +187,11 @@ class CareController(
         frameW = w; frameH = h
         val aspect = w.toDouble() / h
         recordPose(poses, t, aspect)
+        verifyPerson(poses, aspect, t)
         val person = poses.firstOrNull { measure(it, aspect, detector.cfg.minVisibility) != null } // 跟跌倒偵測同一個門檻（60%）
         tracker.update(person, aspect, t).forEach { onTrigger(it) }
-        follow(followTarget(poses), aspect, t) // 跟隨只跟看得很清楚的人（避免把東西當成人）
+        // 跟隨只跟「已確認是人」的對象（看得很清楚、比例像人、分割模型也確認過），避免對著東西轉
+        follow(if (detector.confirmed) followTarget(poses) else null, aspect, t)
         if (waitUpright && t > waitUprightUntil) waitUpright = false
         val armed = state in setOf(CareState.MONITOR, CareState.SUSPECT, CareState.CHAT) && t > cooldownUntil && !waitUpright
         when (val o = detector.update(poses, t, aspect, armed)) {
@@ -196,7 +200,7 @@ class CareController(
             is Observation.VanishWaiting -> ui.info("人往下掉後消失，等待中 %.1f / %.0f 秒".format(o.gone, o.need))
             is Observation.LyingSlow -> ui.info("躺平，但不是快速倒下")
             is Observation.Leaning -> { backToMonitor(); ui.info("傾斜中（軀幹 %.0f°）".format(o.deg)) }
-            is Observation.Upright -> { if (t > cooldownUntil) waitUpright = false; backToMonitor(); ui.info("${tracker.activity.label}（軀幹 %.0f°，%d 人）".format(o.deg, o.persons)) }
+            is Observation.Upright -> { if (t > cooldownUntil) waitUpright = false; backToMonitor(); ui.info("${tracker.activity.label}（軀幹 %.0f°，%d 人）".format(o.deg, o.persons) + if (detector.confirmed) "" else "・確認是不是人中") }
             Observation.NoPerson -> if (state == CareState.MONITOR) ui.info("畫面中沒有偵測到人")
             is Observation.Unconfirmed -> { backToMonitor(); ui.info("看到像人的形狀，還沒確認是人（要先看到站著或坐著 2 秒），不判斷跌倒") }
         }
@@ -226,6 +230,40 @@ class CareController(
             } catch (e: Exception) {
                 ui.log("跟隨移動失敗：${e.message}")
             } finally { moving = false }
+        }
+    }
+
+    // ---------------------------------------------------------------- 確認是不是人（分割模型）
+    /** MainActivity 給的分割模型；null＝模型沒載入，照舊只用骨架判斷。 */
+    var segmenter: PersonSegmenter? = null
+    private val verifier = PersonVerifier()
+    @Volatile private var verifyBusy = false
+    private var lastVerifyAt = 0L
+
+    /**
+     * 還沒確認是人的時候，每 0.4 秒拿一個「站著或坐著、比例像人」的骨架，裁下那塊畫面給分割模型看。
+     * 最近 3 次有 2 次通過，跌倒偵測才會把它當成人（detector.verifiedPerson）。確認之後就不再跑。
+     */
+    private fun verifyPerson(poses: List<Pose>, aspect: Double, t: Long) {
+        val seg = segmenter ?: run { detector.verifiedPerson = true; return }
+        if (detector.confirmed) { verifier.reset(); return }
+        detector.verifiedPerson = verifier.verified(t)
+        if (verifyBusy || t - lastVerifyAt < 400) return
+        val cand = poses.filter { p ->
+            val m = measure(p, aspect, detector.cfg.minVisibility)
+            m != null && m.deg < detector.cfg.uprightDeg && PersonCheck.plausible(p, aspect, detector.cfg.minVisibility)
+        }.maxByOrNull { torsoRatio(it) ?: 0.0 } ?: return
+        val frame = snapshot() ?: return
+        verifyBusy = true; lastVerifyAt = t
+        scope.launch(Dispatchers.Default) {
+            val r = runCatching { seg.check(frame, cand) }.onFailure { android.util.Log.w(TAG, "人像確認失敗：${it.message}") }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (r != null) {
+                    verifier.record(r.ok, now())
+                    android.util.Log.i(TAG, "人像確認：${if (r.ok) "是人" else "不像人"}（頭部頭髮或臉 %.0f%%、身體衣服或皮膚 %.0f%%）".format(r.head * 100, r.body * 100))
+                }
+                verifyBusy = false
+            }
         }
     }
 

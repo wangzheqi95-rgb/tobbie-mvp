@@ -35,7 +35,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { buildConfig = true }
-    androidResources { noCompress += "task" }
+    androidResources { noCompress += listOf("task", "tflite") }
 }
 
 // 不指定 JDK 版本（toolchain）：用 Android Studio 附的 Java（21）編譯，輸出成 Java 17 相容的位元碼（上面的 compileOptions／jvmTarget）
@@ -84,6 +84,17 @@ val downloadFaceModel by tasks.registering {
             .openStream().use { input -> out.outputStream().use { input.copyTo(it) } }
     }
 }
+// 確認「是不是人」：多類別人像分割模型（Google MediaPipe Selfie Multiclass，約 16 MB）
+val downloadSegModel by tasks.registering {
+    val out = file("src/main/assets/selfie_multiclass_256x256.tflite")
+    outputs.file(out)
+    onlyIf { !out.exists() }
+    doLast {
+        out.parentFile.mkdirs()
+        URL("https://huggingface.co/litert-community/MediaPipe-ImageSegmenter-Selfie-Multiclass/resolve/main/selfie_multiclass_256x256.tflite")
+            .openStream().use { input -> out.outputStream().use { input.copyTo(it) } }
+    }
+}
 // 離線語音：Vosk 中文小模型（Apache 2.0，約 42 MB）。解壓到 assets/model-cn，並寫 uuid（模型版本，換版本時機器人會重新解壓）
 val downloadVoskModel by tasks.registering {
     val dir = file("src/main/assets/model-cn")
@@ -103,4 +114,4 @@ val downloadVoskModel by tasks.registering {
         file("src/main/assets/model-cn/uuid").writeText("vosk-model-small-cn-0.22")
     }
 }
-tasks.named("preBuild") { dependsOn(downloadPoseModel, downloadFaceModel, downloadVoskModel) }
+tasks.named("preBuild") { dependsOn(downloadPoseModel, downloadFaceModel, downloadSegModel, downloadVoskModel) }

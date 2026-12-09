@@ -79,6 +79,8 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
     private var uprightStreakFrom: Long? = null
     private var lastUprightFrameMs = 0L
     private var lastUprightPx = 0.5
+    /** 呼叫端（App）用分割模型確認過「這真的是人」；純邏輯測試預設 true。 */
+    @Volatile var verifiedPerson = true
     /** 已確認畫面裡是真的人（看過站著或坐著穩定 confirmPersonMs）。 */
     var confirmed = false; private set
 
@@ -106,12 +108,15 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
         while (hipTrail.isNotEmpty() && nowMs - hipTrail.first().first > 1500) hipTrail.removeFirst()
         val old = hipTrail.firstOrNull { nowMs - it.first >= 800 } ?: hipTrail.first()
         val dropping = primary.hipY - old.second > cfg.dropRatio
-        val up = ms.filter { it.deg < cfg.uprightDeg }.minByOrNull { it.deg }
+        // 還沒確認是人時，直立的骨架還要比例像人（椅子、外套湊出來的假骨架常常比例怪怪的）
+        val up = poses.mapNotNull { p -> measure(p, aspect, cfg.minVisibility)?.let { p to it } }
+            .filter { (p, m) -> m.deg < cfg.uprightDeg && (confirmed || PersonCheck.plausible(p, aspect, cfg.minVisibility)) }
+            .minByOrNull { it.second.deg }?.second
         if (up != null) {
-            // 連續看到直立（中間斷不到 0.5 秒）滿 confirmPersonMs → 確認是人
+            // 連續看到直立（中間斷不到 0.5 秒）滿 confirmPersonMs，而且分割模型也確認過（verifiedPerson）→ 確認是人
             if (uprightStreakFrom == null || nowMs - lastUprightFrameMs > 500) uprightStreakFrom = nowMs
             lastUprightFrameMs = nowMs
-            if (nowMs - uprightStreakFrom!! >= cfg.confirmPersonMs) confirmed = true
+            if (nowMs - uprightStreakFrom!! >= cfg.confirmPersonMs && verifiedPerson) confirmed = true
             if (confirmed) {
                 lastUprightMs = nowMs
                 lastWellMs = nowMs
