@@ -377,3 +377,21 @@ test("即時語音的逐字稿：家屬同意才記", async () => {
   await H.route(d, req("POST", "/api/device/live-log", { user: "今天好冷", reply: "對呀，要多穿一點喔。", action: "get_weather" }, auth));
   assert.equal(chats().length, 1);
 });
+
+test("沒有任何家人綁 LINE／有電話：不給 AI「傳 LINE」「打電話」功能，提示也寫明做不到", () => {
+  const names = (ctx) => A.toolsFor(ctx, A.TOOLS)[0].functionDeclarations.map((f) => f.name);
+  const none = { contacts: [{ name: "小黑", relation: "女兒", line: false, phone: false }] };
+  assert.ok(!names(none).includes("send_line"));
+  assert.ok(!names(none).includes("call_family"));
+  assert.ok(names(none).includes("set_reminder"));
+  const some = { contacts: [{ name: "小黑", relation: "女兒", line: false, phone: true }, { name: "大明", relation: "兒子", line: true, phone: false }] };
+  assert.ok(names(some).includes("send_line") && names(some).includes("call_family"));
+  assert.ok(names({ contacts: [{ name: "小美", relation: "女兒" }] }).includes("send_line"), "舊資料沒標就照舊");
+  assert.ok(!names({ contacts: [] }).includes("send_line"), "沒有家人就不給");
+  const p = A.assistantPrompt("王阿嬤", { now: A.taipeiNow(0), contacts: none.contacts, reminders: [] });
+  assert.match(p, /目前沒有任何家人綁 LINE，所以不能傳 LINE/);
+  assert.match(p, /不要主動提議幫忙打電話或傳 LINE/);
+  const live = A.liveSetup({ model: "m", name: "王阿嬤", ctx: { now: A.taipeiNow(0), contacts: none.contacts, reminders: [] }, voice: "Aoede" });
+  const ln = live.tools[0].functionDeclarations.map((f) => f.name);
+  assert.ok(!ln.includes("send_line") && ln.includes("report_emergency"), "即時語音也一樣，但緊急回報一定在");
+});

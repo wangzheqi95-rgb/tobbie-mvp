@@ -106,6 +106,9 @@ function assistantPrompt(name, ctx) {
     const can = [c.phone === false ? "沒有電話號碼" : null, c.line === false ? "還沒綁 LINE，不能傳 LINE" : c.line ? "已綁 LINE" : null].filter(Boolean);
     return `${c.name}（${c.relation}${can.length ? "，" + can.join("，") : ""}）`;
   }).join("、") || "（還沒有家人加入）";
+  const cs = ctx.contacts || [];
+  const limits = [cs.every((c) => c.line === false) ? "目前沒有任何家人綁 LINE，所以不能傳 LINE。" : "",
+    cs.every((c) => c.phone === false) ? "目前沒有任何家人的電話號碼，所以不能打電話。" : ""].join("");
   const reminders = (ctx.reminders || []).map((r) => `${r.repeat === "daily" ? "每天" : r.date || ""} ${String(r.hour).padStart(2, "0")}:${String(r.minute).padStart(2, "0")} ${r.text}`).join("；") || "（沒有）";
   const notes = String(ctx.notes || "").trim();
   return [
@@ -114,13 +117,26 @@ function assistantPrompt(name, ctx) {
     notes ? `家人提醒你跟${name}聊天時要注意：${notes}` : "",
     rules.commands,
     `現在是台灣時間 ${ctx.now.text}。長輩住在${ctx.city || "臺北市"}。`,
-    `可以聯絡的家人：${contacts}。`,
+    `可以聯絡的家人：${contacts}。${limits}`,
     `目前的提醒：${reminders}。`,
     C.SAFETY_RULES,
   ].filter(Boolean).join("\n");
 }
 
 /** 呼叫 Gemini（帶工具）。回傳 { text, call }，call = { name, args } 或 null。 */
+/**
+ * 只給 AI 現在真的能用的功能：沒有任何家人綁 LINE 就不給「傳 LINE」，沒有任何電話號碼就不給「打電話」。
+ * （光在說明裡寫「不能傳」，AI 還是會主動說可以；沒有這個功能，它就不會以為自己做得到。）
+ * ctx.contacts 沒標 line／phone（舊資料）時照舊都給。
+ */
+function toolsFor(ctx, tools) {
+  const cs = (ctx && ctx.contacts) || [];
+  const noLine = cs.every((c) => c.line === false);
+  const noPhone = cs.every((c) => c.phone === false);
+  return [{ functionDeclarations: tools[0].functionDeclarations.filter((f) =>
+    !(f.name === "send_line" && noLine) && !(f.name === "call_family" && noPhone)) }];
+}
+
 async function geminiAssist({ key, fetchFn, name, history, ctx }) {
   if (!key) return { text: "", call: null };
   for (const model of ["gemini-flash-lite-latest", "gemini-flash-latest"]) {
@@ -130,7 +146,7 @@ async function geminiAssist({ key, fetchFn, name, history, ctx }) {
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: assistantPrompt(name, ctx) }] },
         contents: history.map((h) => ({ role: h.role, parts: [{ text: h.text }] })),
-        tools: TOOLS,
+        tools: toolsFor(ctx, TOOLS),
         generationConfig: { temperature: 0.7, maxOutputTokens: 1024 },
       }),
     });
@@ -288,7 +304,7 @@ function liveSetup({ model, name, ctx, voice, handle }) {
       speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: LIVE_VOICES[voice] ? voice : "Aoede" } } },
     },
     systemInstruction: { parts: [{ text: livePrompt(name, ctx) }] },
-    tools: LIVE_TOOLS,
+    tools: toolsFor(ctx, LIVE_TOOLS),
     inputAudioTranscription: {},
     outputAudioTranscription: {},
     sessionResumption: handle ? { handle } : {},
@@ -308,5 +324,5 @@ async function resolveLiveCall(call, deps) {
   return { result: r.reply, ...(r.action ? { action: r.action } : {}) };
 }
 
-module.exports = { LIVE_MODELS, LIVE_VOICES, LIVE_TOOLS, livePrompt, liveSetup, resolveLiveCall,
+module.exports = { toolsFor, LIVE_MODELS, LIVE_VOICES, LIVE_TOOLS, livePrompt, liveSetup, resolveLiveCall,
   taipeiNow, lunarDay, TOOLS, assistantPrompt, geminiAssist, weatherText, normCity, CITIES, findContact, resolveCall, nextDate };
