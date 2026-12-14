@@ -487,4 +487,28 @@ private fun incidentThreadTest() {
     try { while (writer.isAlive) inc.toJson() } catch (e: ConcurrentModificationException) { ok = false }
     stop = true; writer.join()
     check("事件：一邊加骨架一邊存檔不會閃退", ok && inc.post.isNotEmpty())
+
+    // ---- 辨識紀錄
+    val row = VisionRow(t = 1797258331204L, state = "MONITOR", poses = 1, bestPx = 0.4, torso = 0.25, deg = 12.0,
+        visSh = 0.9f, visHip = 0.7f, plausible = true, segHead = 0.31, segBody = 0.55, segOk = true, segAgeMs = 120,
+        verified = true, confirmed = false, target = false, activity = "站著", move = "TURN_L", moveMs = 800,
+        search = 1, moving = false, skipped = "")
+    val cols = row.csv().split(",")
+    check("紀錄：欄位數跟表頭一樣", cols.size == VisionRow.HEADER.split(",").size, "${cols.size}")
+    check("紀錄：台灣時間", VisionRow.isoTime(1797258331204L) == "2026-12-14 22:25:31.204", VisionRow.isoTime(1797258331204L))
+    check("紀錄：跨年日期", VisionRow.day(1798732800000L) == "2027-01-01", VisionRow.day(1798732800000L))
+    check("紀錄：空值留白、布林用 0/1", row.copy(bestPx = null, segOk = null).csv().split(",").let { it[3] == "" && it[11] == "" && it[13] == "1" })
+    check("紀錄：有逗號的文字加引號", row.copy(skipped = "a,b").csv().endsWith("\"a,b\""))
+    val files = listOf("vision-2026-12-11.csv", "vision-2026-12-12.csv", "vision-2026-12-12-220501-search.jpg", "vision-2026-12-14.csv", "notes.txt")
+    check("紀錄：只留 3 天", VisionLogRules.expired(files, "2026-12-14") == listOf("vision-2026-12-11.csv"), VisionLogRules.expired(files, "2026-12-14").toString())
+    check("紀錄：跨月也算對", VisionLogRules.expired(listOf("vision-2026-11-29.csv", "vision-2026-11-30.csv"), "2026-12-02") == listOf("vision-2026-11-29.csv"))
+    check("紀錄：確認是人改變要存圖", VisionLogRules.snapEvent(true, row) == "lost-confirm" && VisionLogRules.snapEvent(false, row.copy(confirmed = true)) == "confirmed")
+    check("紀錄：第一次找人要存圖", VisionLogRules.snapEvent(false, row) == "search" && VisionLogRules.snapEvent(false, row.copy(search = 2)) == null)
+    check("紀錄：看得到目標時轉頭不算找人", VisionLogRules.snapEvent(false, row.copy(target = true)) == null)
+    run {
+        val f = FollowPlanner(); var tt = 100_000L
+        f.update(0.5, 0.25, false, tt); tt += 3500
+        val m1 = f.update(null, null, false, tt)
+        check("紀錄：找人次數看得到", m1 is FollowMove.Turn && f.searches == 1, "$m1 ${f.searches}")
+    }
 }

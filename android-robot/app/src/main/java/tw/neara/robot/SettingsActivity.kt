@@ -171,6 +171,7 @@ class SettingsActivity : AppCompatActivity() {
         check("左右對調（轉錯方向時勾選）", { prefs.swapLR }, { prefs.swapLR = it })
         num("跟隨距離：長輩身體小於畫面高度幾 % 就往前（20 ≈ 2 公尺；數字越小，保持的距離越遠）", { prefs.followTorsoPct }, { prefs.followTorsoPct = (it.toIntOrNull() ?: 20).coerceIn(5, 60) })
         check("長輩太近（約 1 公尺內）時慢慢往後退（S6 後退時不會避障，後面要淨空）", { prefs.followBackUp }, { prefs.followBackUp = it })
+        check("辨識紀錄（除錯用）：記下模型每一幀看到什麼、跟隨怎麼動，狀態改變時存小圖；只存在手機、保留 3 天，用 pull-vision-log.sh 抓到 Mac", { prefs.visionLog }, { prefs.visionLog = it })
 
         title("跌倒偵測")
         num("躺平持續幾秒才確認", { prefs.confirmSec }, { prefs.confirmSec = it.toFloatOrNull() ?: 3f })

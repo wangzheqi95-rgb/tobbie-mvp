@@ -13,6 +13,7 @@ git clone https://github.com/wangzheqi95-rgb/tobbie-mvp.git ~/Projects/neara
 | `run-family-app.sh --phone` | 家屬 App 裝到接上 Mac 的 Android 手機（可收真推播） | `bash ~/Projects/neara/scripts/run-family-app.sh --phone` |
 | `check-robot-emulator.sh` | 裝到手機前，先在模擬器把每個畫面打開檢查（抓閃退），截圖存到「機器人」資料夾 | `bash ~/Projects/neara/scripts/check-robot-emulator.sh` |
 | `run-robot-app.sh` | 機器人 App 建置、裝到接上 Mac 的 Android 手機 | `bash ~/Projects/neara/scripts/run-robot-app.sh` |
+| `pull-vision-log.sh` | 把機器人手機上的辨識紀錄（設定頁開「辨識紀錄」後才有）抓到 `~/Documents/機器人/vision-log/` | `bash ~/Projects/neara/scripts/pull-vision-log.sh` |
 | `virtual-robot.mjs` | 在 Mac 假裝一台機器人：配對、跌倒警報、求救、離線測試（不用真機器人） | `node ~/Projects/neara/scripts/virtual-robot.mjs` |
 | `set-guardian.sh` | 把已註冊的帳號設成守護中心值班員／管理員 | `bash ~/Projects/neara/scripts/set-guardian.sh` |
 

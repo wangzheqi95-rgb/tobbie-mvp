@@ -28,6 +28,7 @@ import tw.neara.core.FollowPlanner
 import tw.neara.core.torsoRatio
 import tw.neara.core.followTarget
 import tw.neara.core.FollowConfig
+import tw.neara.core.VisionRow
 import tw.neara.core.Incident
 import tw.neara.core.Lines
 import tw.neara.core.Observation
@@ -191,7 +192,10 @@ class CareController(
         val person = poses.firstOrNull { measure(it, aspect, detector.cfg.minVisibility) != null } // 跟跌倒偵測同一個門檻（60%）
         tracker.update(person, aspect, t).forEach { onTrigger(it) }
         // 跟隨只跟「已確認是人」的對象（看得很清楚、比例像人、分割模型也確認過），避免對著東西轉
-        follow(if (detector.confirmed) followTarget(poses) else null, aspect, t)
+        val target = if (detector.confirmed) followTarget(poses) else null
+        decision = ""; decisionMs = null; decisionSkip = ""
+        follow(target, aspect, t)
+        vision?.let { logVision(it, poses, aspect, t, target != null) }
         if (waitUpright && t > waitUprightUntil) waitUpright = false
         val armed = state in setOf(CareState.MONITOR, CareState.SUSPECT, CareState.CHAT) && t > cooldownUntil && !waitUpright
         when (val o = detector.update(poses, t, aspect, armed)) {
@@ -217,7 +221,9 @@ class CareController(
         if (state !in setOf(CareState.MONITOR, CareState.COOLDOWN)) { follower.pause(t); return }
         val m = person?.let { measure(it, aspect, 0.3f) }
         val move = follower.update(m?.hipX, person?.let { torsoRatio(it) }, tracker.activity == Activity.LYING, t) ?: return
-        if (moving) return
+        decision = when (move) { is FollowMove.Turn -> "TURN_${move.side}"; is FollowMove.Forward -> "FWD"; is FollowMove.Backward -> "BACK" }
+        decisionMs = when (move) { is FollowMove.Turn -> move.ms; is FollowMove.Forward -> move.ms; is FollowMove.Backward -> move.ms }
+        if (moving) { decisionSkip = "busy"; return }
         moving = true
         scope.launch {
             try {
@@ -231,6 +237,33 @@ class CareController(
                 ui.log("跟隨移動失敗：${e.message}")
             } finally { moving = false }
         }
+    }
+
+    // ---------------------------------------------------------------- 辨識紀錄（除錯用）
+    /** MainActivity 依設定頁開關給；null＝不記。 */
+    var vision: VisionRecorder? = null
+    private var decision = ""
+    private var decisionMs: Int? = null
+    private var decisionSkip = ""
+    private var lastSeg: PersonSegmenter.Result? = null
+    private var lastSegAt = 0L
+
+    private fun logVision(rec: VisionRecorder, poses: List<Pose>, aspect: Double, t: Long, hasTarget: Boolean) {
+        val best = poses.maxByOrNull { torsoRatio(it, 0.3f) ?: 0.0 }
+        val m = best?.let { measure(it, aspect, 0.3f) }
+        fun minVis(a: Int, b: Int) = best?.takeIf { it.size > b }?.let { minOf(it[a].visibility, it[b].visibility) }
+        val seg = lastSeg
+        val row = VisionRow(
+            t = t, state = state.name, poses = poses.size,
+            bestPx = m?.hipX, torso = best?.let { torsoRatio(it, 0.3f) }, deg = m?.deg,
+            visSh = minVis(11, 12), visHip = minVis(23, 24),
+            plausible = best?.let { PersonCheck.plausible(it, aspect, detector.cfg.minVisibility) },
+            segHead = seg?.head, segBody = seg?.body, segOk = seg?.ok, segAgeMs = seg?.let { t - lastSegAt },
+            verified = verifier.verified(t), confirmed = detector.confirmed, target = hasTarget,
+            activity = tracker.activity.label, move = decision, moveMs = decisionMs,
+            search = follower.searches, moving = moving, skipped = decisionSkip,
+        )
+        rec.record(row, poses, snapshot)
     }
 
     // ---------------------------------------------------------------- 確認是不是人（分割模型）
@@ -259,6 +292,7 @@ class CareController(
             val r = runCatching { seg.check(frame, cand) }.onFailure { android.util.Log.w(TAG, "人像確認失敗：${it.message}") }.getOrNull()
             withContext(Dispatchers.Main) {
                 if (r != null) {
+                    lastSeg = r; lastSegAt = now()
                     verifier.record(r.ok, now())
                     android.util.Log.i(TAG, "人像確認：${if (r.ok) "是人" else "不像人"}（頭部頭髮或臉 %.0f%%、身體衣服或皮膚 %.0f%%）".format(r.head * 100, r.body * 100))
                 }

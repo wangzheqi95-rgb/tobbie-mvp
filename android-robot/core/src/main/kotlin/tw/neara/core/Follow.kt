@@ -39,7 +39,8 @@ class FollowPlanner(var cfg: FollowConfig = FollowConfig()) {
     private var lastLinearAt = 0L    // 前進或後退
     private var lastSeenAt = 0L
     private var lastSide = 'L'
-    private var searches = 0
+    /** 找人第幾次（0＝沒在找；看到人就歸零），給辨識紀錄看。 */
+    var searches = 0; private set
 
     /**
      * @param px 人的水平位置（0–1），看不到人傳 null

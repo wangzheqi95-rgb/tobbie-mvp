@@ -210,6 +210,11 @@ class MainActivity : AppCompatActivity(), CareUi {
     override fun onResume() {
         super.onResume()
         if (prefs.kioskLock) runCatching { startLockTask() } // 螢幕固定：長者不會不小心跳出 App
+        // 辨識紀錄：從設定頁回來時依開關開或關
+        if (::care.isInitialized) {
+            if (prefs.visionLog && care.vision == null) { care.vision = VisionRecorder(this); log("辨識紀錄：開始記錄") }
+            else if (!prefs.visionLog && care.vision != null) { care.vision?.close(); care.vision = null; log("辨識紀錄：已停止") }
+        }
     }
 
     private fun onFaceButton(b: FaceButton) {
@@ -242,7 +247,7 @@ class MainActivity : AppCompatActivity(), CareUi {
             log = { log(it) }).also { it.start() }
         voice.onBusy = { b -> runOnUiThread { voiceBusy = b; wake?.pause(micTaken()) } }
         // 維護面板的語音狀態列：叫名字沒反應時，現場一看就知道為什麼
-        lifecycleScope.launch { while (true) { voiceStatus.text = "🎤 " + voiceStatusText(); delay(1000) } }
+        lifecycleScope.launch { while (true) { voiceStatus.text = "🎤 " + voiceStatusText() + if (care.vision != null) "　📝 紀錄中" else ""; delay(1000) } }
         // 家屬在 App 改了機器人的名字（心跳同步過來）→ 換新的喚醒詞
         lifecycleScope.launch {
             while (true) {
@@ -644,6 +649,7 @@ class MainActivity : AppCompatActivity(), CareUi {
         flash?.cancel()
         phone?.stop()
         care.chassis.closeAndRestore(prefs.s6SavedVolume.coerceIn(10, 100)) // App 關閉：S6 音量還原
+        care.vision?.close()
         care.stop(); wake?.close(); voice.shutdown(); analyzer?.close(); cameraExec.shutdown(); care.segmenter?.close()
         super.onDestroy()
     }
