@@ -14,6 +14,8 @@ class Prefs(ctx: Context) {
     var backendUrl: String by str("backendUrl", BuildConfig.DEFAULT_BACKEND_URL)
     var elderName: String by str("elderName", "阿嬤")
     var wakeWord: String by str("wakeWord", "小安")             // 叫它的名字才回應（離線辨識）
+    var wakeAgc: Boolean by bool("wakeAgc", true)              // 遠距離收音放大（叫名字時小聲的聲音先放大，最多 8 倍）
+    var micSource: String by str("micSource", "voice_recognition") // 收音模式：voice_recognition 語音辨識／mic 一般麥克風／unprocessed 原始收音
     var chatMode: String by str("chatMode", "live")             // 聊天方式：live 即時語音（可打斷）／classic 一句一句（舊的）
     var liveVoice: String by str("liveVoice", "Aoede")          // 即時語音的聲音（Aoede 輕快女聲／Kore 穩重女聲／Charon 沉穩男聲）
     var profile: String by str("profile", "")

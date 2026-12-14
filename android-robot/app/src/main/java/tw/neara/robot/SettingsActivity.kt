@@ -178,6 +178,9 @@ class SettingsActivity : AppCompatActivity() {
         check("必須是快速倒下才算跌倒", { prefs.requireFastFall }, { prefs.requireFastFall = it })
 
         title("對話與聲音")
+        check("遠距離收音放大：叫名字時，遠處小聲的聲音先自動放大（最多 8 倍）再辨識", { prefs.wakeAgc }, { prefs.wakeAgc = it })
+        val sources = listOf("voice_recognition" to "語音辨識（預設）", "mic" to "一般麥克風", "unprocessed" to "原始收音（不經手機處理）")
+        spinner("收音模式（遠處叫不到時可以換換看；下次開始聽時生效）", sources.map { it.second }, sources.indexOfFirst { it.first == prefs.micSource }.coerceAtLeast(0)) { prefs.micSource = sources[it].first }
         num("語速（0.6–1.2）", { prefs.speechRate }, { prefs.speechRate = (it.toFloatOrNull() ?: 0.9f).coerceIn(0.6f, 1.2f) })
         num("音調（0.8–1.5）", { prefs.speechPitch }, { prefs.speechPitch = (it.toFloatOrNull() ?: 1.1f).coerceIn(0.8f, 1.5f) })
         text("Gemini 金鑰（只在沒有雲端後端時使用）", { prefs.geminiKey }, { prefs.geminiKey = it }, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)

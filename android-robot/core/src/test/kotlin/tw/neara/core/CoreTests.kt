@@ -488,6 +488,27 @@ private fun incidentThreadTest() {
     stop = true; writer.join()
     check("事件：一邊加骨架一邊存檔不會閃退", ok && inc.post.isNotEmpty())
 
+    // ---- 遠距離收音（自動增益）
+    run {
+        fun tone(amp: Int) = ShortArray(1600) { (amp * kotlin.math.sin(it * 0.2)).toInt().toShort() }
+        val g = AutoGain()
+        var st = g.process(tone(300), 1600)
+        repeat(30) { st = g.process(tone(300), 1600) }
+        check("收音：遠處小聲會放大到上限附近", st.gain > 7.0 && st.outDb > st.rawDb + 15, "gain=${"%.2f".format(st.gain)} raw=${"%.1f".format(st.rawDb)} out=${"%.1f".format(st.outDb)}")
+        val loud = tone(20000)
+        val st2 = g.process(loud, 1600)
+        check("收音：突然大聲不會爆音", loud.all { kotlin.math.abs(it.toInt()) <= 30000 } && st2.gain <= 1.51, "gain=${"%.2f".format(st2.gain)}")
+        repeat(10) { g.process(tone(20000), 1600) }
+        check("收音：大聲時不放大", g.gain < 1.2, "${g.gain}")
+        val quiet = AutoGain(); repeat(5) { quiet.process(ShortArray(1600) { 5 }, 1600) }
+        check("收音：幾乎沒聲音時不把雜音拉高", quiet.gain < 1.01, "${quiet.gain}")
+        val off = AutoGain(); val buf = tone(300); val before = buf.copyOf(); val st3 = off.process(buf, 1600, enabled = false)
+        check("收音：關掉放大時只量音量", buf.contentEquals(before) && st3.gain == 1.0)
+        check("收音：音量換算", kotlin.math.abs(AutoGain.dbfs(32768.0)) < 0.01 && AutoGain.dbfs(0.0) == -90.0)
+        val wr = WakeRow(1797258331204L, -42.3, 6.5, -26.0, "小安", "voice_recognition", true)
+        check("收音：紀錄欄位數跟表頭一樣", wr.csv().split(",").size == WakeRow.HEADER.split(",").size)
+    }
+
     // ---- 辨識紀錄
     val row = VisionRow(t = 1797258331204L, state = "MONITOR", poses = 1, bestPx = 0.4, torso = 0.25, deg = 12.0,
         visSh = 0.9f, visHip = 0.7f, plausible = true, segHead = 0.31, segBody = 0.55, segOk = true, segAgeMs = 120,

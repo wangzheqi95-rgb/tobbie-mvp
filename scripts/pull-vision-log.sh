@@ -4,7 +4,7 @@
 # 先在機器人 App 設定頁打開「辨識紀錄（除錯用）」，測一段時間，再用 USB 接上手機執行：
 #   bash ~/Projects/neara/scripts/pull-vision-log.sh
 #
-# 會抓：vision-日期.csv（每秒最多 5 筆數字）＋ vision-日期-時間-事件.jpg（狀態改變時的小圖）
+# 會抓：vision-日期.csv（每秒最多 5 筆數字）＋ vision-日期-wake.csv（叫名字的收音音量，每秒一筆）＋ vision-日期-時間-事件.jpg（狀態改變時的小圖）
 # 只複製，不會刪手機上的檔案（手機只留 3 天，會自己清）。
 set -u
 ok()  { printf "✅ %s\n" "$1"; }

@@ -8,6 +8,7 @@ import android.graphics.Paint
 import tw.neara.core.Pose
 import tw.neara.core.VisionLogRules
 import tw.neara.core.VisionRow
+import tw.neara.core.WakeRow
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
@@ -16,6 +17,7 @@ import java.util.concurrent.Executors
  * 辨識紀錄（除錯用）：設定頁打開才記。
  *  - 每秒最多 5 筆數字 → vision-YYYY-MM-DD.csv
  *  - 「確認是人」改變、開始找人時，存一張寬 320 的小圖（畫上骨架）→ vision-YYYY-MM-DD-HHMMSS-事件.jpg
+ *  - 喚醒詞收音音量每秒一筆 → vision-YYYY-MM-DD-wake.csv
  *  - 只留最近 3 天
  * 檔案在 /sdcard/Android/data/tw.neara.robot/files/vision-log/，只在手機上，不上傳；
  * Mac 上用 scripts/pull-vision-log.sh 抓回來。寫檔在背景執行緒，不拖慢相機。
@@ -51,6 +53,17 @@ class VisionRecorder(ctx: Context) {
             val hhmmss = VisionRow.isoTime(row.t).substring(11, 19).replace(":", "")
             val copy = poses.map { it.toList() }
             io.execute { runCatching { saveSnap(bmp, copy, File(dir, "vision-$day-$hhmmss-$event.jpg"), event) } }
+        }
+    }
+
+    /** 喚醒詞收音：每秒一筆（從收音執行緒呼叫，丟到寫檔執行緒）。 */
+    fun recordWake(row: WakeRow) {
+        val line = row.csv(); val day = VisionRow.day(row.t)
+        io.execute {
+            runCatching {
+                val f = File(dir, "vision-$day-wake.csv")
+                f.appendText((if (!f.exists()) WakeRow.HEADER + "\n" else "") + line + "\n")
+            }
         }
     }
 

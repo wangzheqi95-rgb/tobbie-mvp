@@ -241,13 +241,10 @@ class MainActivity : AppCompatActivity(), CareUi {
         care.start()
         lifecycleScope.launch { faceLoop() }
         // 一直在聽（離線）：叫「小安」開始聊天；聽到救命、跌倒等緊急詞走跌倒詢問
-        wake = WakeListener(this, prefs.wakeWord,
-            onWake = { runOnUiThread { care.onWakeWord() } },
-            onEmergency = { w -> runOnUiThread { care.onHeardEmergency(w) } },
-            log = { log(it) }).also { it.start() }
+        wake = newWake().also { it.start() }
         voice.onBusy = { b -> runOnUiThread { voiceBusy = b; wake?.pause(micTaken()) } }
         // 維護面板的語音狀態列：叫名字沒反應時，現場一看就知道為什麼
-        lifecycleScope.launch { while (true) { voiceStatus.text = "🎤 " + voiceStatusText() + if (care.vision != null) "　📝 紀錄中" else ""; delay(1000) } }
+        lifecycleScope.launch { while (true) { voiceStatus.text = "🎤 " + voiceStatusText() + (wake?.levelDb?.let { "　音量 %.0f dB".format(it) } ?: "") + if (care.vision != null) "　📝 紀錄中" else ""; delay(1000) } }
         // 家屬在 App 改了機器人的名字（心跳同步過來）→ 換新的喚醒詞
         lifecycleScope.launch {
             while (true) {
@@ -255,10 +252,7 @@ class MainActivity : AppCompatActivity(), CareUi {
                 val w = wake ?: continue
                 if (w.wakeWord != prefs.wakeWord) {
                     w.close()
-                    wake = WakeListener(this@MainActivity, prefs.wakeWord,
-                        onWake = { runOnUiThread { care.onWakeWord() } },
-                        onEmergency = { e -> runOnUiThread { care.onHeardEmergency(e) } },
-                        log = { log(it) }).also { it.start(); if (micTaken()) it.pause(true) }
+                    wake = newWake().also { it.start(); if (micTaken()) it.pause(true) }
                     log("機器人的名字改成「${prefs.wakeWord}」")
                 }
             }
@@ -394,6 +388,15 @@ class MainActivity : AppCompatActivity(), CareUi {
                 .onFailure { log("${ch.name} 連線失敗：${it.message}"); showChassis("${ch.name} 連線失敗：${it.message}") }
         }
     }
+
+    /** 喚醒詞聆聽：遠距離收音放大、收音模式都看設定頁；辨識紀錄開著時每秒記一筆音量。 */
+    private fun newWake() = WakeListener(this, prefs.wakeWord,
+        onWake = { runOnUiThread { care.onWakeWord() } },
+        onEmergency = { w -> runOnUiThread { care.onHeardEmergency(w) } },
+        log = { log(it) },
+        agcOn = { prefs.wakeAgc },
+        sourceName = { prefs.micSource },
+    ).also { w -> w.meter = { row -> care.vision?.recordWake(row) } }
 
     private fun voiceStatusText(): String {
         val w = wake ?: return "離線語音還沒啟動"
