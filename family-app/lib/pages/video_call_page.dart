@@ -12,9 +12,11 @@ import '../util.dart';
 ///  - 長輩警報中：機器人自動接通，家人可以立刻看到現場、跟長輩說話
 /// 通話不錄影、不保存。
 class VideoCallPage extends StatefulWidget {
-  const VideoCallPage({super.key, required this.deviceId, required this.elderName});
+  const VideoCallPage({super.key, required this.deviceId, required this.elderName, this.joinCreds});
   final String deviceId;
   final String elderName;
+  /// 接聽機器人打來的視訊時：已經拿到的頻道憑證（callId、appId、channel、token、uid）。沒有＝自己打給機器人。
+  final Map<String, dynamic>? joinCreds;
   @override
   State<VideoCallPage> createState() => _VideoCallPageState();
 }
@@ -38,11 +40,11 @@ class _VideoCallPageState extends State<VideoCallPage> {
     final perms = await [Permission.camera, Permission.microphone].request();
     if (perms.values.any((p) => !p.isGranted)) { _finish('需要相機與麥克風權限才能視訊'); return; }
     try {
-      final r = await functions.httpsCallable('startVideoCall').call({'deviceId': widget.deviceId});
-      final m = Map<String, dynamic>.from(r.data as Map);
+      final incoming = widget.joinCreds != null;
+      final m = incoming ? widget.joinCreds! : Map<String, dynamic>.from((await functions.httpsCallable('startVideoCall').call({'deviceId': widget.deviceId})).data as Map);
       _callId = m['callId'] as String;
       _channel = m['channel'] as String;
-      setState(() => _status = m['autoAnswer'] == true ? '長輩警報中，正在直接接通…' : '正在呼叫 ${widget.elderName}…');
+      setState(() => _status = incoming ? '接通中…' : m['autoAnswer'] == true ? '長輩警報中，正在直接接通…' : '正在呼叫 ${widget.elderName}…');
       // 看通話狀態：長輩拒接、沒接、機器人掛斷
       _sub = FirebaseFirestore.instance.collection('devices').doc(widget.deviceId).collection('calls').doc(_callId).snapshots().listen((s) {
         final st = s.data()?['status'];
@@ -64,8 +66,8 @@ class _VideoCallPageState extends State<VideoCallPage> {
               publishCameraTrack: true, publishMicrophoneTrack: true, autoSubscribeAudio: true, autoSubscribeVideo: true));
       _engine = e;
       if (mounted) setState(() {});
-      // 45 秒機器人沒加入：未接
-      Future.delayed(const Duration(seconds: 46), () { if (!_robotJoined) _finish('${widget.elderName}沒有接聽'); });
+      // 45 秒機器人沒加入：未接（接聽機器人打來的，機器人已經在頻道裡，15 秒還沒看到就算連線失敗）
+      Future.delayed(Duration(seconds: incoming ? 15 : 46), () { if (!_robotJoined) _finish(incoming ? '連不上機器人，請再試一次' : '${widget.elderName}沒有接聽'); });
     } catch (e) {
       _finish('無法撥出：${errText(e)}');
     }

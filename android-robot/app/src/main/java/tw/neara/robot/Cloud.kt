@@ -97,6 +97,12 @@ class Cloud(private val prefs: Prefs, private val filesDir: File) {
     }
 
     /** 視訊來電：answer 接聽（回傳 appId、channel、token、uid）／decline 拒接／end 掛斷。 */
+    /** 機器人打視訊給家人（家人有裝家屬 App）：回傳 callId 和加入頻道的憑證；失敗回 null，原因在 lastError。 */
+    suspend fun outgoingCall(to: String): JSONObject? = withContext(Dispatchers.IO) {
+        if (!enabled || prefs.deviceKey == null) return@withContext null
+        runCatching { req("POST", "/api/device/calls/outgoing", JSONObject().put("to", to).toString()) }.onFailure { lastError = it.message }.getOrNull()
+    }
+
     suspend fun callAction(callId: String, action: String): JSONObject? = withContext(Dispatchers.IO) {
         if (!enabled || prefs.deviceKey == null) return@withContext null
         runCatching { req("POST", "/api/device/calls/$callId/$action", "{}") }.onFailure { lastError = it.message }.getOrNull()

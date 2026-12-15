@@ -15,6 +15,8 @@
 - 配色照設計稿（沉穩青綠＋米白）
 - **新手引導**三步驟、首頁長輩卡片、底部選單（長輩／通知／裝置／我的）、長輩資料表單、傳送測試警報
 - **視訊通話**（Agora）：首頁「視訊通話」、警報中「視訊看現場」（機器人自動接通）
+- **機器人打視訊給家人**：長輩跟機器人說「打給女兒」→ 女兒手機收到推播「○○打視訊給你」→ 點開 App 出現接聽畫面（接聽／拒接），響 45 秒沒接自動結束。
+  App 開著時直接跳出接聽畫面。（沒有做 CallKit，手機鎖定時是一般通知＋點開接聽，不是全螢幕來電。）
 - 「我的」：服務條款、隱私權政策、刪除帳號
 
 ## 建置
@@ -36,6 +38,20 @@ git clone https://github.com/wangzheqi95-rgb/tobbie-mvp.git ~/Projects/neara ; b
 5. `flutter run`（條款網址預設 `https://neara-care.web.app`，Firebase 專案名稱不同時加 `--dart-define=NEARA_WEB=https://你的專案.web.app`）。
 
 > 注意：這個環境裝不了 Flutter，**家屬 App 還沒有編譯過**。第一次 `flutter run` 如果有錯誤，把訊息貼給我修。
+
+## 裝到 iPhone（實機，可收推播）
+
+需要：付費的 Apple 開發者帳號、Mac 上的 Xcode（Settings → Accounts 登入開發者帳號）、CocoaPods。
+
+1. **一次性：把推播金鑰交給 Firebase**（金鑰檔 .p8 只上傳到 Firebase，不要傳給任何人，包括 Claude）
+   1. https://developer.apple.com/account → Certificates, Identifiers & Profiles → **Keys** → ＋
+   2. 名稱隨意（例如 Neara Push），勾 **Apple Push Notifications service (APNs)** → Continue → Register → **Download**（只能下載一次，存好）。記下 **Key ID**
+   3. Firebase 主控台 → 專案設定（齒輪）→ **雲端通訊（Cloud Messaging）** → Apple 應用程式設定（tw.neara.family）→ **APNs 驗證金鑰 → 上傳**：選剛下載的 .p8、填 Key ID 和團隊 ID
+2. iPhone 用傳輸線接 Mac，執行 `bash ~/Projects/neara/scripts/run-family-app.sh --iphone`
+   - 第一次會問「團隊 ID」（開發者網站 → Membership details，10 碼英數字，不是密碼），存在 `~/.neara-ios-team`
+   - iPhone 要打開「設定 → 隱私權與安全性 → 開發者模式」
+   - 用正式版安裝，拔掉傳輸線後 App 照樣能用
+3. App 打開 → 登入 → 允許通知。之後跟機器人說「打給〇〇」就會收到推播。
 
 ## 上架前要做
 

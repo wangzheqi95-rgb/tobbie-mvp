@@ -23,6 +23,8 @@ class VideoCall(
     private val remoteContainer: ViewGroup,
     private val onEvent: (String) -> Unit,
     private val onRemoteLeft: () -> Unit,
+    /** 對方加入頻道（機器人打出去時＝家人接起來了）。 */
+    private val onRemoteJoined: () -> Unit = {},
 ) {
     private var engine: RtcEngine? = null
     private var lastPush = 0L
@@ -36,6 +38,7 @@ class VideoCall(
                     val v = SurfaceView(ctx)
                     remoteContainer.removeAllViews(); remoteContainer.addView(v)
                     engine?.setupRemoteVideo(VideoCanvas(v, VideoCanvas.RENDER_MODE_HIDDEN, remoteUid))
+                    onRemoteJoined()
                 }
             }
             override fun onUserOffline(remoteUid: Int, reason: Int) { remoteContainer.post { onRemoteLeft() } }

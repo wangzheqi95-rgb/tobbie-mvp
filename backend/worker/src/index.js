@@ -33,6 +33,7 @@ const APP_ACTIONS = {
   sendTestAlert: H.sendTestAlert,
   startVideoCall: H.startVideoCall,
   endVideoCall: H.endVideoCall,
+  answerRobotCall: H.answerRobotCall,
   deleteMyAccount: (d, uid) => H.deleteMyAccount(d, uid),
 };
 
@@ -131,7 +132,7 @@ function sendPush(env, tokens, msg, fetchFn) {
     token,
     notification: { title: msg.title, body: msg.body },
     data,
-    android: { priority: "HIGH", notification: { channel_id: critical ? "neara_critical" : "neara_info", sound: "default" } },
+    android: { priority: "HIGH", notification: { channel_id: critical ? "neara_critical" : msg.level === "call" ? "neara_call" : "neara_info", sound: "default" } },
     apns: { headers: { "apns-priority": "10" }, payload: { aps: { sound: critical ? { critical: 1, name: "default", volume: 1 } : "default" } } },
   })), fetchFn);
 }

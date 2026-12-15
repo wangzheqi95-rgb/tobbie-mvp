@@ -7,7 +7,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.media.AudioManager
 import android.media.Ringtone
+import android.media.ToneGenerator
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
@@ -96,6 +98,10 @@ class MainActivity : AppCompatActivity(), CareUi {
     private var callId: String? = null
     private var callFrom = ""
     private var ringtone: Ringtone? = null
+    /** 機器人打出去、對方還沒接時的「嘟—嘟—」回鈴聲。 */
+    private var ringback: ToneGenerator? = null
+    /** 這通視訊是機器人打出去的（長輩說「打給女兒」）。 */
+    private var outgoing = false
     /** 響鈴畫面現在是哪一種：視訊（video）或一般電話（phone）。 */
     private var ringKind: String? = null
 
@@ -592,7 +598,7 @@ class MainActivity : AppCompatActivity(), CareUi {
 
     // ---------------------------------------------------------------- 視訊通話
     private fun onIncoming(c: IncomingCall) {
-        if (!started || c.callId == callId || videoCall?.active == true) return
+        if (!started || outgoing || c.callId == callId || videoCall?.active == true) return
         callId = c.callId; callFrom = c.fromName
         ringKind = "video"
         if (c.autoAnswer) { answer(c.callId); return } // 警報中：家人直接看到現場
@@ -605,6 +611,58 @@ class MainActivity : AppCompatActivity(), CareUi {
         val id = c.callId
         lifecycleScope.launch { delay(45_000); if (callId == id && videoCall == null) stopRinging().also { callId = null } } // 45 秒沒接
     }
+
+    /**
+     * 機器人打視訊給家人（家人有裝家屬 App）：先加入頻道等，家人手機收到推播、打開 App 接聽就接通。
+     * 響 45 秒沒接、或家人按拒接 → 掛掉，跟長輩說晚點再打。長輩可以按「掛斷」取消。
+     */
+    override fun videoCallFamily(name: String, to: String) {
+        runOnUiThread {
+            if (videoCall != null || callId != null) { lifecycleScope.launch { voice.speak("現在正在通話中喔。") }; return@runOnUiThread }
+            care.inCall = true
+            wake?.pause(true)
+            outgoing = true; callFrom = name
+            callText.text = "正在打視訊給 $name…"
+            callLayer.visibility = View.VISIBLE
+            lifecycleScope.launch {
+                val r = cloud.outgoingCall(to)
+                if (r == null || !r.has("token")) {
+                    log("打視訊給 $name 失敗：${cloud.lastError}")
+                    endCall(notify = false)
+                    voice.speak(if (cloud.lastError?.contains("App") == true) "${name}還沒有裝家屬 App，我沒辦法打視訊給他。" else "現在打不過去，晚點再試試看好嗎？")
+                    return@launch
+                }
+                val id = r.getString("callId")
+                callId = id
+                var joined = false
+                val vc = VideoCall(this@MainActivity, findViewById<FrameLayout>(R.id.remoteVideo),
+                    onEvent = { msg -> runOnUiThread { if (joined) callText.text = "與 $callFrom 視訊中｜$msg" } },
+                    onRemoteLeft = { endCall(notify = true) },
+                    onRemoteJoined = { joined = true; stopRingback(); callText.text = "與 $callFrom 視訊中" })
+                runCatching { vc.join(r.getString("appId"), r.getString("channel"), r.getString("token"), r.getInt("uid")) }
+                    .onFailure { log("視訊無法啟動：${it.message}"); endCall(notify = true); voice.speak("現在打不過去，晚點再試試看好嗎？"); return@launch }
+                videoCall = vc
+                analyzer?.frameTap = { vc.pushFrame(it) } // 家人接起來就看得到長輩；跌倒偵測繼續
+                ringback = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 60).also { it.startTone(ToneGenerator.TONE_SUP_RINGTONE) } }.getOrNull()
+                log("打視訊給 $name（推播 ${r.optInt("pushed")} 支手機）")
+                // 每 3 秒看一次：家人拒接、沒接（45 秒）
+                val start = System.currentTimeMillis()
+                while (callId == id && !joined) {
+                    delay(3000)
+                    if (callId != id || joined) break
+                    val st = cloud.callAction(id, "status")?.optString("status")
+                    val timeUp = System.currentTimeMillis() - start > 46_000
+                    if (st == "declined" || st == "missed" || st == "ended" || timeUp) {
+                        endCall(notify = st != "declined")
+                        voice.speak(if (st == "declined") "${name}現在不方便接，晚點再打好嗎？" else "${name}現在沒接，晚點再打好嗎？")
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopRingback() { ringback?.let { runCatching { it.stopTone(); it.release() } }; ringback = null }
 
     private fun stopRinging() { ringtone?.stop(); ringtone = null; if (ringKind == "video") { ringKind = null; ringLayer.visibility = View.GONE } }
 
@@ -638,6 +696,7 @@ class MainActivity : AppCompatActivity(), CareUi {
 
     private fun endCall(notify: Boolean) {
         val id = callId
+        stopRingback(); outgoing = false
         analyzer?.frameTap = null
         videoCall?.leave(); videoCall = null
         care.inCall = false

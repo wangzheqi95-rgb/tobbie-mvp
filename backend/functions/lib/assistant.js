@@ -46,7 +46,7 @@ const TOOLS = [{
   functionDeclarations: [
     {
       name: "call_family",
-      description: "長輩要打電話給某位家人（例如「打給女兒」「打電話給小美」）。",
+      description: "長輩要打電話或視訊給某位家人（例如「打給女兒」「打電話給小美」「跟兒子視訊」）。",
       parameters: { type: "OBJECT", properties: { who: { type: "STRING", description: "長輩說的對象，名字或稱謂，例如「女兒」「小美」" } }, required: ["who"] },
     },
     {
@@ -103,12 +103,12 @@ function assistantPrompt(name, ctx) {
   const rules = { ...C.DEFAULT_AI_RULES, ...(ctx.rules || {}) };
   // 標明每位家人能不能打電話、傳 LINE，AI 才不會答應做不到的事
   const contacts = (ctx.contacts || []).map((c) => {
-    const can = [c.phone === false ? "沒有電話號碼" : null, c.line === false ? "還沒綁 LINE，不能傳 LINE" : c.line ? "已綁 LINE" : null].filter(Boolean);
+    const can = [c.app ? "有裝家屬 App，可以打視訊" : c.phone === false ? "沒有電話號碼，也沒裝家屬 App，不能打給他" : null, c.line === false ? "還沒綁 LINE，不能傳 LINE" : c.line ? "已綁 LINE" : null].filter(Boolean);
     return `${c.name}（${c.relation}${can.length ? "，" + can.join("，") : ""}）`;
   }).join("、") || "（還沒有家人加入）";
   const cs = ctx.contacts || [];
   const limits = [cs.every((c) => c.line === false) ? "目前沒有任何家人綁 LINE，所以不能傳 LINE。" : "",
-    cs.every((c) => c.phone === false) ? "目前沒有任何家人的電話號碼，所以不能打電話。" : ""].join("");
+    cs.every((c) => c.phone === false && c.app !== true) ? "目前沒有任何家人的電話號碼、也沒有人裝家屬 App，所以不能打電話。" : ""].join("");
   const reminders = (ctx.reminders || []).map((r) => `${r.repeat === "daily" ? "每天" : r.date || ""} ${String(r.hour).padStart(2, "0")}:${String(r.minute).padStart(2, "0")} ${r.text}`).join("；") || "（沒有）";
   const notes = String(ctx.notes || "").trim();
   return [
@@ -132,7 +132,7 @@ function assistantPrompt(name, ctx) {
 function toolsFor(ctx, tools) {
   const cs = (ctx && ctx.contacts) || [];
   const noLine = cs.every((c) => c.line === false);
-  const noPhone = cs.every((c) => c.phone === false);
+  const noPhone = cs.every((c) => c.phone === false && c.app !== true); // 沒電話也沒裝 App 才不能打
   return [{ functionDeclarations: tools[0].functionDeclarations.filter((f) =>
     !(f.name === "send_line" && noLine) && !(f.name === "call_family" && noPhone)) }];
 }
@@ -228,7 +228,9 @@ async function resolveCall(call, { contacts, text, weather }) {
     case "call_family": {
       const c = findContact(contacts, a.who);
       if (!c) return { reply: `我找不到${a.who || "這位家人"}，請家人先在 App 加入喔。` };
-      if (!c.phone) return { reply: `${c.name}還沒有在 App 填電話，我沒辦法打給他。` };
+      // 家人有裝家屬 App：打視訊（不用電話卡）；沒有的話才用這支手機的電話卡撥號
+      if (c.hasApp) return { reply: `要打視訊給${c.name}嗎？`, action: { type: "video", name: c.name, to: c.uid } };
+      if (!c.phone) return { reply: `${c.name}還沒有裝家屬 App，也沒有填電話，我沒辦法打給他。` };
       return { reply: `要打電話給${c.name}嗎？`, action: { type: "call", name: c.name, phone: c.phone } };
     }
     case "send_line": {
@@ -287,6 +289,7 @@ const LIVE_TOOLS = [{
 const LIVE_STYLE = `這是即時語音對話：你說的話會直接念出來。請說台灣華語、用台灣的用詞，口氣溫暖、慢一點，每次只說一兩句。
 長輩隨時可能打斷你，被打斷就停下來聽他說。不要念出符號、網址或英文縮寫。
 要打電話或傳 LINE：先用一句話跟長輩確認（例如「要打給小美嗎？」），長輩說好，才用 confirmed=true 呼叫功能。
+「打電話給家人」如果家人有裝 App 會變成視訊通話，跟長輩說「要打視訊給小美嗎？」。
 長輩沒說話時就安靜等，不要自己找話題。
 長輩說不聊了、要去忙、晚安，就呼叫「結束聊天」。`;
 

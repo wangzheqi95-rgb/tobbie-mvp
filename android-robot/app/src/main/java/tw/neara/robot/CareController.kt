@@ -55,6 +55,8 @@ interface CareUi {
     fun log(text: String)
     /** 用這支手機的 SIM 卡撥電話（開擴音）；回傳是否成功撥出。 */
     fun placeCall(name: String, phone: String): Boolean
+    /** 打視訊給有裝家屬 App 的家人（不用電話卡）。to＝家人的帳號 ID。 */
+    fun videoCallFamily(name: String, to: String) {}
     /** 後端告訴我們有沒有家人綁定（沒有的話畫面顯示配對碼）。 */
     fun paired(yes: Boolean) {}
     /** 即時語音要用麥克風（true）／用完了（false）：離線喚醒詞要讓出麥克風。 */
@@ -630,6 +632,14 @@ class CareController(
                 if (!ok) say("現在打不出去，可能沒有電話卡，請家人幫忙看看喔。")
                 return null
             }
+            "video" -> {
+                val who = a.optString("name")
+                if (askYesNo(reply) != YesNo.YES) return say("好，那先不打了。")
+                ui.log("長輩要打視訊給 $who")
+                endChat()
+                ui.videoCallFamily(who, a.optString("to"))
+                return null
+            }
             "line" -> {
                 val who = a.optString("name")
                 if (askYesNo(reply) != YesNo.YES) return say("好，那先不傳了。")
@@ -732,6 +742,15 @@ class CareController(
                                 ui.log("即時聊天中聽到緊急狀況：${out.what}")
                                 live.close(); liveActive = false
                                 fall(detector.lastPx, FallReason.CHAT) // 會取消這段聊天，改走跌倒詢問
+                                return true
+                            }
+                            is LiveOut.Video -> {
+                                ev.reply.complete("好，正在打視訊給${out.name}。")
+                                delay(2500) // 讓 AI 說完
+                                live.close(); liveActive = false
+                                ui.log("長輩要打視訊給 ${out.name}")
+                                endChat()
+                                ui.videoCallFamily(out.name, out.to)
                                 return true
                             }
                             is LiveOut.Call -> {
@@ -847,6 +866,7 @@ class CareController(
         data class End(val result: String) : LiveOut()
         data class Emergency(val what: String) : LiveOut()
         data class Call(val name: String, val phone: String) : LiveOut()
+        data class Video(val name: String, val to: String) : LiveOut()
     }
 
     /** 即時語音中 AI 要用的功能：問後端（找家人、查天氣…），再由機器人執行（存提醒、傳 LINE、撥電話）。 */
@@ -858,6 +878,7 @@ class CareController(
         val a = r.optJSONObject("action") ?: return LiveOut.Say(result)
         return when (a.optString("type")) {
             "call" -> LiveOut.Call(a.optString("name"), a.optString("phone"))
+            "video" -> LiveOut.Video(a.optString("name"), a.optString("to"))
             "line" -> {
                 val who = a.optString("name")
                 val ok = cloud.lineMessage(a.optString("to"), a.optString("text"))

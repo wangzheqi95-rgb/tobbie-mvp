@@ -11,6 +11,7 @@ git clone https://github.com/wangzheqi95-rgb/tobbie-mvp.git ~/Projects/neara
 | `deploy-free.sh` | 部署後端（Firebase 免費方案＋Cloudflare Worker）、設定金鑰、自動檢查 | `bash ~/Projects/neara/scripts/deploy-free.sh` |
 | `run-family-app.sh` | 家屬 App 開在 Mac 的模擬器（iPhone 用專用的「Neara iPhone」） | `bash ~/Projects/neara/scripts/run-family-app.sh` |
 | `run-family-app.sh --phone` | 家屬 App 裝到接上 Mac 的 Android 手機（可收真推播） | `bash ~/Projects/neara/scripts/run-family-app.sh --phone` |
+| `run-family-app.sh --iphone` | 家屬 App 裝到接上 Mac 的 iPhone（需付費開發者帳號；可收推播、接機器人打來的視訊） | `bash ~/Projects/neara/scripts/run-family-app.sh --iphone` |
 | `check-robot-emulator.sh` | 裝到手機前，先在模擬器把每個畫面打開檢查（抓閃退），截圖存到「機器人」資料夾 | `bash ~/Projects/neara/scripts/check-robot-emulator.sh` |
 | `run-robot-app.sh` | 機器人 App 建置、裝到接上 Mac 的 Android 手機 | `bash ~/Projects/neara/scripts/run-robot-app.sh` |
 | `pull-vision-log.sh` | 把機器人手機上的辨識紀錄（設定頁開「辨識紀錄」後才有）抓到 `~/Documents/機器人/vision-log/` | `bash ~/Projects/neara/scripts/pull-vision-log.sh` |

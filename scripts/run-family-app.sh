@@ -4,6 +4,8 @@
 # 用法（Mac 終端機）：
 #   模擬器：bash ~/Projects/neara/scripts/run-family-app.sh
 #   裝到用傳輸線接上的 Android 手機（可以收真的推播）：bash ~/Projects/neara/scripts/run-family-app.sh --phone
+#   裝到用傳輸線接上的 iPhone（需要付費的 Apple 開發者帳號；可以收推播、接機器人打來的視訊）：
+#     bash ~/Projects/neara/scripts/run-family-app.sh --iphone
 #
 # 第一次在 Mac 終端機執行：
 #   git clone https://github.com/wangzheqi95-rgb/tobbie-mvp.git ~/Projects/neara ; bash ~/Projects/neara/scripts/run-family-app.sh
@@ -53,7 +55,19 @@ if [ ! -d android ] || [ ! -d ios ]; then
   flutter create --platforms=android,ios --org tw.neara --project-name neara_family . || die "flutter create 失敗"
   ok "已補上 Android／iOS 專案外殼"
 fi
-node "$REPO_DIR/scripts/family-app-patch.mjs" "$APP_DIR" || die "套用設定失敗"
+IOS_TEAM=""
+if [ "${1:-}" = "--iphone" ]; then
+  # Team ID 不是密碼：Apple 開發者網站 → 帳號 → 會員資格詳細資料（Membership details）的「團隊 ID」，10 碼英數字。存在這台 Mac，下次不用再輸入
+  TEAM_FILE="$HOME/.neara-ios-team"
+  [ -f "$TEAM_FILE" ] && IOS_TEAM=$(tr -d ' \n' < "$TEAM_FILE")
+  if [ -z "$IOS_TEAM" ]; then
+    bold "需要你的 Apple 開發者「團隊 ID（Team ID）」（不是密碼）："
+    echo "  打開 https://developer.apple.com/account → 往下找「會員資格詳細資料（Membership details）」→「團隊 ID」，10 碼英數字"
+    IOS_TEAM=$(ask "貼上團隊 ID 後按 Enter：" | tr -d ' ' | tr '[:lower:]' '[:upper:]')
+    printf "%s" "$IOS_TEAM" > "$TEAM_FILE"
+  fi
+fi
+node "$REPO_DIR/scripts/family-app-patch.mjs" "$APP_DIR" $IOS_TEAM || { rm -f "$HOME/.neara-ios-team"; die "套用設定失敗"; }
 flutter pub get || die "下載 Flutter 套件失敗"
 
 # ------------------------------------------------------------------ 3. 裝置
@@ -69,13 +83,38 @@ if [ "${1:-}" = "--phone" ]; then
     bold "還沒偵測到 Android 手機。請確認："
     echo "  1. 手機「設定 → 關於手機」連點「版本號碼」7 次 →「開發人員選項」打開「USB 偵錯」"
     echo "  2. 用可以傳資料的傳輸線接上 Mac，手機跳出「允許 USB 偵錯嗎？」→ 允許"
-    echo "  （iPhone 實機需要 Apple 開發者帳號才能收推播，這支腳本先不處理）"
+    echo "  （iPhone 請改用 --iphone）"
     ask "做好之後按 Enter 再偵測一次（要放棄按 Ctrl+C）…" >/dev/null
   done
   ok "手機已連線（${DEVICE}）"
   step "4/4 建置並安裝到手機（第一次約 5–10 分鐘）"
   echo "裝好後 App 會自動打開；之後拔掉傳輸線，App 照樣留在手機上、可以收推播。"
   flutter run -d "$DEVICE" || die "建置或安裝失敗"
+  exit 0
+fi
+
+if [ "${1:-}" = "--iphone" ]; then
+  step "3/4 接 iPhone"
+  command -v pod >/dev/null || die "iPhone 需要 CocoaPods：brew install cocoapods，裝好再執行"
+  DEVICE=""
+  while true; do
+    DEVICE=$(flutter devices --machine 2>/dev/null | node -e '
+      let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+        try { const d = JSON.parse(s).find((x) => !x.emulator && String(x.targetPlatform).startsWith("ios")); if (d) process.stdout.write(d.id); } catch {}
+      });')
+    [ -n "$DEVICE" ] && break
+    bold "還沒偵測到 iPhone。請確認："
+    echo "  1. 用傳輸線接上 Mac、iPhone 解鎖，跳出「要信任這部電腦嗎？」→ 信任"
+    echo "  2. iPhone「設定 → 隱私權與安全性 → 開發者模式」打開（會要求重新開機）"
+    echo "     （看不到「開發者模式」：先執行一次這支腳本或用 Xcode 連過手機，選項才會出現）"
+    echo "  3. Xcode → Settings → Accounts 已登入你的 Apple 開發者帳號"
+    ask "做好之後按 Enter 再偵測一次（要放棄按 Ctrl+C）…" >/dev/null
+  done
+  ok "iPhone 已連線（${DEVICE}）"
+  step "4/4 建置並安裝到 iPhone（第一次約 10–20 分鐘）"
+  echo "用正式版（release）安裝：拔掉傳輸線後 App 照樣能打開、能收推播。"
+  echo "如果 iPhone 顯示「未受信任的開發者」：設定 → 一般 → VPN 與裝置管理 → 點你的開發者帳號 → 信任。"
+  flutter run --release -d "$DEVICE" || die "建置或安裝失敗（簽署錯誤：確認 Xcode 已登入開發者帳號、團隊 ID 正確；要重新輸入團隊 ID 就刪掉 ~/.neara-ios-team）"
   exit 0
 fi
 

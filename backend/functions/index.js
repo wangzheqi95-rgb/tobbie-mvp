@@ -71,7 +71,7 @@ async function sendPush(tokens, msg) {
     tokens,
     notification: { title: msg.title, body: msg.body },
     data: Object.fromEntries(Object.entries(msg.data || {}).map(([k, v]) => [k, String(v)])),
-    android: { priority: "high", notification: { channelId: critical ? "neara_critical" : "neara_info", sound: "default" } },
+    android: { priority: "high", notification: { channelId: critical ? "neara_critical" : msg.level === "call" ? "neara_call" : "neara_info", sound: "default" } },
     apns: { headers: { "apns-priority": "10" }, payload: { aps: { sound: critical ? { critical: 1, name: "default", volume: 1 } : "default" } } },
   });
   return res.successCount;
@@ -134,6 +134,7 @@ exports.ackIncident = callable(H.ackIncident);             // 「我來處理」
 exports.sendTestAlert = callable(H.sendTestAlert);
 exports.startVideoCall = callable(H.startVideoCall, { secrets: [AGORA_APP_ID, AGORA_APP_CERT] }); // 視訊通話
 exports.endVideoCall = callable(H.endVideoCall);
+exports.answerRobotCall = callable(H.answerRobotCall, { secrets: [AGORA_APP_ID, AGORA_APP_CERT] }); // 接聽機器人打來的視訊
 exports.deleteMyAccount = callable((d, uid) => H.deleteMyAccount(d, uid)); // 上架要求：App 內刪除帳號         // 新手引導：測試警報（只發給自己）
 
 // ---- LINE webhook（在 LINE Developers 後台把 Webhook URL 設為這個函式的網址）

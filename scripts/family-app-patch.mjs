@@ -4,11 +4,13 @@
 //   - 權限：相機、麥克風（視訊）、通知、網路；撥電話用的 tel: 連結
 //   - Android：最低版本 23（Firebase 登入需要）、Java 新語法支援（本機通知套件需要）
 //   - iOS：最低版本 15（Firebase 需要）
-// 用法：node scripts/family-app-patch.mjs <family-app 資料夾>
+//   - iPhone 實機（第二個參數給 Apple 開發者 Team ID 時）：簽署團隊、推播權限（aps-environment）、背景收推播
+// 用法：node scripts/family-app-patch.mjs <family-app 資料夾> [Team ID]
 import fs from "node:fs";
 import path from "node:path";
 
 const root = path.resolve(process.argv[2] || "family-app");
+const TEAM = (process.argv[3] || "").trim();
 const APP_ID = "tw.neara.family";
 const NAME = "Neara 家屬";
 const changed = [];
@@ -74,6 +76,28 @@ must(edit("ios/Runner/Info.plist", (s) => {
   if (add) s = s.replace(/<\/dict>\s*<\/plist>\s*$/, `${add}</dict>\n</plist>\n`);
   return s;
 }), "找不到 Info.plist");
+
+// iPhone 實機：簽署團隊＋推播。Team ID 不是密碼（Apple 開發者網站「會員資格」頁看得到的 10 碼英數字）
+if (TEAM) {
+  must(/^[A-Z0-9]{10}$/.test(TEAM), `Team ID 格式不對（應該是 10 碼大寫英文和數字）：${TEAM}`);
+  const ent = path.join(root, "ios/Runner/Runner.entitlements");
+  const entBody = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>aps-environment</key>
+	<string>development</string>
+</dict>
+</plist>
+`;
+  if (!fs.existsSync(ent) || fs.readFileSync(ent, "utf8") !== entBody) { fs.writeFileSync(ent, entBody); changed.push("ios/Runner/Runner.entitlements"); }
+  must(edit("ios/Runner.xcodeproj/project.pbxproj", (s) => s
+    .replace(/^\s*(DEVELOPMENT_TEAM|CODE_SIGN_ENTITLEMENTS|CODE_SIGN_STYLE) = [^;]*;\n/gm, "")
+    .replace(/^(\s*)PRODUCT_BUNDLE_IDENTIFIER = tw\.neara\.family;\n/gm, (line, sp) =>
+      `${line}${sp}DEVELOPMENT_TEAM = ${TEAM};\n${sp}CODE_SIGN_STYLE = Automatic;\n${sp}CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;\n`)), "找不到 iOS 專案檔");
+  must(edit("ios/Runner/Info.plist", (s) => s.includes("<key>UIBackgroundModes</key>") ? s
+    : s.replace(/<\/dict>\s*<\/plist>\s*$/, "\t<key>UIBackgroundModes</key>\n\t<array>\n\t\t<string>remote-notification</string>\n\t</array>\n</dict>\n</plist>\n")), "找不到 Info.plist");
+}
 
 // Podfile 在第一次 pod install 前可能還不存在；存在才改
 edit("ios/Podfile", (s) => s.replace(/^#?\s*platform :ios, '[0-9.]+'/m, "platform :ios, '15.0'"));

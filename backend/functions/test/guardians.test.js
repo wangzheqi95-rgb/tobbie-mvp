@@ -251,6 +251,46 @@ test("視訊通話：響鈴 → 機器人接聽拿到憑證；警報中自動接
   await assert.rejects(H.startVideoCall({ ...d, agora: null }, "mei", { deviceId: devId }), /尚未設定視訊/);
 });
 
+test("機器人打視訊給家人：推播到家人手機、家人接聽拿憑證、機器人看得到狀態；拒接、沒接、沒裝 App", async () => {
+  const { f, d, devId, auth } = await setup();
+  const r = await H.route(d, req("POST", "/api/device/calls/outgoing", { to: "mei" }, auth));
+  assert.equal(r.uid, 100);
+  assert.ok(r.token.startsWith("007") && r.channel.startsWith("neara-"));
+  const p = f.sent.push.at(-1);
+  assert.deepEqual(p.tokens, ["tok-mei"]);
+  assert.equal(p.msg.level, "call");
+  assert.equal(p.msg.data.type, "call");
+  assert.equal(p.msg.data.callId, r.callId);
+  // 機器人自己打出去的，不能當成來電
+  const hb = await H.route(d, req("POST", "/api/device/heartbeat", {}, auth));
+  assert.equal(hb.incomingCall, null);
+  await assert.rejects(H.route(d, req("POST", `/api/device/calls/${r.callId}/answer`, {}, auth)), /打出去/);
+  // 已經在響：不能再打
+  await assert.rejects(H.route(d, req("POST", "/api/device/calls/outgoing", { to: "ming" }, auth)), /通話中/);
+  // 不是打給他的人不能接
+  await assert.rejects(H.answerRobotCall(d, "ming", { deviceId: devId, callId: r.callId }), /不是打給你/);
+  const a = await H.answerRobotCall(d, "mei", { deviceId: devId, callId: r.callId });
+  assert.equal(a.uid, 1);
+  assert.equal(a.channel, r.channel);
+  assert.equal((await H.route(d, req("POST", `/api/device/calls/${r.callId}/status`, {}, auth))).status, "active");
+  await H.route(d, req("POST", `/api/device/calls/${r.callId}/end`, {}, auth));
+  assert.equal(f.store.docs.get(`devices/${devId}/calls/${r.callId}`).status, "ended");
+
+  // 拒接
+  const r2 = await H.route(d, req("POST", "/api/device/calls/outgoing", { to: "mei" }, auth));
+  await H.answerRobotCall(d, "mei", { deviceId: devId, callId: r2.callId, action: "decline" });
+  assert.equal((await H.route(d, req("POST", `/api/device/calls/${r2.callId}/status`, {}, auth))).status, "declined");
+  // 沒接：45 秒後算未接，家人再按也接不到
+  const r3 = await H.route(d, req("POST", "/api/device/calls/outgoing", { to: "mei" }, auth));
+  f.advance(46 * 1000);
+  assert.equal((await H.route(d, req("POST", `/api/device/calls/${r3.callId}/status`, {}, auth))).status, "missed");
+  await assert.rejects(H.answerRobotCall(d, "mei", { deviceId: devId, callId: r3.callId }), /結束/);
+  // 沒裝 App、不是家人
+  await d.db.collection("users").doc("hua").set({ fcmTokens: [] }, { merge: true });
+  await assert.rejects(H.route(d, req("POST", "/api/device/calls/outgoing", { to: "hua" }, auth)), /還沒有裝家屬 App/);
+  await assert.rejects(H.route(d, req("POST", "/api/device/calls/outgoing", { to: "stranger" }, auth)), /不是這台機器人的家人/);
+});
+
 test("活動辨識：心跳帶現在的活動、每小時摘要存成一天一份、關心通知 6 小時內只發一次", async () => {
   const { f, d, devId, auth } = await setup();
   const now = d.now();

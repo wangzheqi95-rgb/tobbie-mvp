@@ -96,7 +96,12 @@ test("打電話：找到家人就問要不要打；沒有電話、找不到都�
   assert.equal(r2.action, undefined);
   await d.db.collection("users").doc("mei").set({ phone: "" }, { merge: true });
   const r3 = await H.route(d, req("POST", "/api/device/chat", { history: [{ role: "user", text: "打給女兒" }] }, auth));
-  assert.match(r3.reply, /小美還沒有在 App 填電話/);
+  assert.match(r3.reply, /小美還沒有裝家屬 App，也沒有填電話/);
+  // 有裝家屬 App：改打視訊（不用電話卡）
+  await d.db.collection("users").doc("mei").set({ fcmTokens: ["tok-mei"] }, { merge: true });
+  const r4 = await H.route(d, req("POST", "/api/device/chat", { history: [{ role: "user", text: "打給女兒" }] }, auth));
+  assert.equal(r4.reply, "要打視訊給小美嗎？");
+  assert.deepEqual(r4.action, { type: "video", name: "小美", to: "mei" });
 });
 
 test("傳 LINE：要先確認；只能傳給有綁 LINE 的家人；確認後才真的送出", async () => {
@@ -388,6 +393,7 @@ test("沒有任何家人綁 LINE／有電話：不給 AI「傳 LINE」「打電�
   assert.ok(names(some).includes("send_line") && names(some).includes("call_family"));
   assert.ok(names({ contacts: [{ name: "小美", relation: "女兒" }] }).includes("send_line"), "舊資料沒標就照舊");
   assert.ok(!names({ contacts: [] }).includes("send_line"), "沒有家人就不給");
+  assert.ok(names({ contacts: [{ name: "小黑", relation: "女兒", line: false, phone: false, app: true }] }).includes("call_family"), "沒電話但有裝 App：可以打視訊");
   const p = A.assistantPrompt("王阿嬤", { now: A.taipeiNow(0), contacts: none.contacts, reminders: [] });
   assert.match(p, /目前沒有任何家人綁 LINE，所以不能傳 LINE/);
   assert.match(p, /不要主動提議幫忙打電話或傳 LINE/);

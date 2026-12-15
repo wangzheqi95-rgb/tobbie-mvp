@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import 'pages/incident_page.dart';
+import 'pages/incoming_call_page.dart';
 
 /// 推播：
 ///  - 兩個 Android 通知頻道：neara_critical（緊急，最高優先、響鈴）與 neara_info（一般）。
@@ -16,6 +17,7 @@ class Notifications {
   static const _critical = AndroidNotificationChannel('neara_critical', '緊急警報',
       description: '長者可能跌倒且沒有回應', importance: Importance.max, playSound: true, enableVibration: true);
   static const _info = AndroidNotificationChannel('neara_info', '一般通知', description: '機器人確認中、已取消、已結案', importance: Importance.defaultImportance);
+  static const _call = AndroidNotificationChannel('neara_call', '視訊來電', description: '長輩從機器人打視訊給你', importance: Importance.max, playSound: true, enableVibration: true);
 
   static Future<void> init() async {
     await _local.initialize(
@@ -25,8 +27,11 @@ class Notifications {
     final android = _local.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
     await android?.createNotificationChannel(_critical);
     await android?.createNotificationChannel(_info);
+    await android?.createNotificationChannel(_call);
 
     FirebaseMessaging.onMessage.listen((m) {
+      // 機器人打來的視訊：App 開著就直接跳出接聽畫面
+      if (m.data['type'] == 'call') { _open(_payloadOf(m.data)); return; }
       final n = m.notification;
       if (n == null) return;
       final critical = m.data['level'] == 'critical';
@@ -37,12 +42,12 @@ class Notifications {
                 importance: ch.importance, priority: critical ? Priority.max : Priority.defaultPriority, fullScreenIntent: critical),
             iOS: const DarwinNotificationDetails(presentSound: true),
           ),
-          payload: '${m.data['deviceId']}|${m.data['incidentId']}');
+          payload: _payloadOf(m.data));
     });
-    FirebaseMessaging.onMessageOpenedApp.listen((m) => _open('${m.data['deviceId']}|${m.data['incidentId']}'));
+    FirebaseMessaging.onMessageOpenedApp.listen((m) => _open(_payloadOf(m.data)));
     final initial = await FirebaseMessaging.instance.getInitialMessage();
     if (initial != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _open('${initial.data['deviceId']}|${initial.data['incidentId']}'));
+      WidgetsBinding.instance.addPostFrameCallback((_) => _open(_payloadOf(initial.data)));
     }
   }
 
@@ -67,9 +72,18 @@ class Notifications {
     }
   }
 
+  /// 通知帶的資料 → 點下去要打開哪一頁：「call|機器人|電話|長輩名字」或「機器人|事件」。
+  static String _payloadOf(Map<String, dynamic> d) => d['type'] == 'call'
+      ? 'call|${d['deviceId']}|${d['callId']}|${d['elderName'] ?? '長輩'}'
+      : '${d['deviceId']}|${d['incidentId']}';
+
   static void _open(String? payload) {
     if (payload == null || !payload.contains('|')) return;
     final parts = payload.split('|');
+    if (parts[0] == 'call' && parts.length >= 4) {
+      navigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => IncomingCallPage(deviceId: parts[1], callId: parts[2], elderName: parts[3])));
+      return;
+    }
     if (parts[0] == 'null' || parts[1] == 'null') return;
     navigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => IncidentPage(deviceId: parts[0], incidentId: parts[1])));
   }

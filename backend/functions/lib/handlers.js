@@ -91,6 +91,7 @@ async function contactsOf(deps, device) {
     list.push({
       uid, name: u.data().displayName || relation, relation,
       phone: C.normalizePhone(u.data().phone) || "", hasLine: !!u.data().lineUserId, autoCall: C.prefsOf(u.data()).autoCall,
+      hasApp: (u.data().fcmTokens || []).length > 0, // 有裝家屬 App（收得到推播）＝機器人可以打視訊給他
     });
   }
   return list;
@@ -241,7 +242,7 @@ async function chatContext(deps, dev, body) {
     .map((r) => ({ text: r.text.slice(0, 30), hour: Number(r.hour) || 0, minute: Number(r.minute) || 0, repeat: r.repeat === "once" ? "once" : "daily", date: r.date || null }));
   const now = A.taipeiNow(deps.now());
   const ctx = {
-    now, city, contacts: contacts.map((c) => ({ name: c.name, relation: c.relation, line: c.hasLine, phone: !!c.phone })), reminders,
+    now, city, contacts: contacts.map((c) => ({ name: c.name, relation: c.relation, line: c.hasLine, phone: !!c.phone, app: !!c.hasApp })), reminders,
     rules: await aiRulesOf(deps), notes: String(dev.data.aiNotes || "").slice(0, C.AI_NOTES_MAX),
   };
   const weather = (day) => (deps.weather ? deps.weather(city, day, now) : Promise.resolve("天氣功能還沒設定好，請家人幫忙設定喔。"));
@@ -459,7 +460,8 @@ async function route(deps, req) {
   if (method === "POST" && path === "/api/device/health") return postHealth(deps, dev, body);
   if (method === "POST" && path === "/api/device/activity") return postActivity(deps, dev, body);
   if (method === "POST" && path === "/api/device/notice") return postNotice(deps, dev, body);
-  const cm = /^\/api\/device\/calls\/([A-Za-z0-9_-]{6,80})\/(answer|decline|end)$/.exec(path);
+  if (method === "POST" && path === "/api/device/calls/outgoing") return robotStartCall(deps, dev, body);
+  const cm = /^\/api\/device\/calls\/([A-Za-z0-9_-]{6,80})\/(answer|decline|end|status)$/.exec(path);
   if (method === "POST" && cm) return robotCall(deps, dev, cm[1], cm[2]);
   throw new HttpError(404, "沒有這個路徑");
 }
@@ -680,10 +682,12 @@ async function robotCall(deps, dev, callId, action) {
   const s = await ref.get();
   if (!s.exists) throw new HttpError(404, "找不到這通電話");
   const c = s.data();
+  if (action === "status") return { status: c.status === "ringing" && c.expiresAt < deps.now() ? "missed" : c.status };
   if (action === "end") {
     if (!["ended", "declined", "missed"].includes(c.status)) await ref.set({ status: "ended", endedAt: deps.now(), endedBy: "robot" }, { merge: true });
     return { ok: true };
   }
+  if (c.direction === "out") throw new HttpError(400, "這是機器人打出去的電話");
   if (c.status !== "ringing" || c.expiresAt < deps.now()) throw new HttpError(410, "這通電話已經結束");
   if (action === "decline") { await ref.set({ status: "declined", endedAt: deps.now() }, { merge: true }); return { ok: true }; }
   const ag = agoraCreds(deps);
@@ -691,10 +695,54 @@ async function robotCall(deps, dev, callId, action) {
   return { ok: true, appId: ag.appId, channel: c.channel, uid: C.ROBOT_UID, token: C.agoraToken(ag.appId, ag.cert, c.channel, C.ROBOT_UID), fromName: c.fromName };
 }
 
+/**
+ * 機器人打視訊給家人（長輩說「打給女兒」，家人有裝家屬 App）：
+ * 建立一通「打出去」的電話、推播到家人的手機（點通知打開 App 接聽），回傳機器人先加入頻道等候要的憑證。
+ * 響 45 秒沒接算未接；機器人每幾秒問一次狀態（接了／拒接／沒接）。
+ */
+async function robotStartCall(deps, dev, body) {
+  const ag = agoraCreds(deps);
+  const to = String(body.to || "");
+  if (!(dev.data.members || []).includes(to)) throw new HttpError(403, "這位不是這台機器人的家人");
+  const u = await deps.db.collection("users").doc(to).get();
+  const tokens = (u.exists && u.data().fcmTokens) || [];
+  if (!tokens.length) throw new HttpError(409, "這位家人還沒有裝家屬 App");
+  const now = deps.now();
+  const ringing = await dev.ref.collection("calls").where("status", "==", "ringing").get();
+  const active = await dev.ref.collection("calls").where("status", "==", "active").get();
+  // 通話中（2 小時內接通、還沒掛斷）或還在響：不能再打
+  if (active.docs.some((d) => (d.data().answeredAt || 0) > now - 2 * 3600 * 1000) || ringing.docs.some((d) => d.data().expiresAt > now)) throw new HttpError(409, "現在已經在通話中");
+  const elder = dev.data.elderName || "長輩";
+  const toName = u.data().displayName || (dev.data.relations || {})[to] || "家人";
+  const channel = `neara-${dev.ref.id}-${now}`.slice(0, 64);
+  const ref = dev.ref.collection("calls").doc();
+  await ref.set({ direction: "out", to, toName, fromName: elder, channel, status: "ringing", createdAt: now, expiresAt: now + C.CALL_RING_MS });
+  const push = await deps.sendPush(tokens, { level: "call", title: `${elder}打視訊給你`, body: "點這裡打開 App 接聽", data: { type: "call", deviceId: dev.ref.id, callId: ref.id, elderName: elder } });
+  return { callId: ref.id, appId: ag.appId, channel, uid: C.ROBOT_UID, token: C.agoraToken(ag.appId, ag.cert, channel, C.ROBOT_UID), toName, pushed: push };
+}
+
+/** 家人在 App 接聽或拒接機器人打來的視訊。接聽時回傳加入頻道的憑證。 */
+async function answerRobotCall(deps, uid, data) {
+  const user = await userOf(deps, uid);
+  const dev = await deviceFor(deps, user, data.deviceId);
+  const ref = dev.ref.collection("calls").doc(String(data.callId || ""));
+  const s = await ref.get();
+  if (!s.exists || s.data().direction !== "out") throw new HttpError(404, "找不到這通電話");
+  const c = s.data();
+  if (c.to !== uid) throw new HttpError(403, "這通電話不是打給你的");
+  if (c.status !== "ringing" || c.expiresAt < deps.now()) throw new HttpError(410, "這通電話已經結束");
+  if (data.action === "decline") { await ref.set({ status: "declined", endedAt: deps.now() }, { merge: true }); return { ok: true }; }
+  const ag = agoraCreds(deps);
+  await ref.set({ status: "active", answeredAt: deps.now() }, { merge: true });
+  await audit(deps, uid, "answerRobotCall", { deviceId: dev.ref.id, callId: ref.id });
+  const callerUid = 1;
+  return { ok: true, callId: ref.id, appId: ag.appId, channel: c.channel, uid: callerUid, token: C.agoraToken(ag.appId, ag.cert, c.channel, callerUid), elderName: c.fromName };
+}
+
 /** 心跳時一併看有沒有還在響的來電（推播沒送到時的備援）。 */
 async function ringingCall(deps, dev) {
   const s = await dev.ref.collection("calls").where("status", "==", "ringing").get();
-  const c = s.docs.map((d) => ({ id: d.id, ...d.data() })).filter((x) => x.expiresAt > deps.now()).sort((a, b) => b.createdAt - a.createdAt)[0];
+  const c = s.docs.map((d) => ({ id: d.id, ...d.data() })).filter((x) => x.direction !== "out" && x.expiresAt > deps.now()).sort((a, b) => b.createdAt - a.createdAt)[0];
   return c ? { callId: c.id, fromName: c.fromName, autoAnswer: !!c.autoAnswer } : null;
 }
 
@@ -952,5 +1000,5 @@ module.exports = {
   liveSession, liveTool, liveLog, LIVE_WS_URL,
   postReminders, updateReminders, applyReminderOps, getAiRules, updateAiRules, aiRulesOf,
   bindDevice, resolveIncident, updateDeviceConfig, createLineLinkCode, lineWebhook, onIncidentWritten, purgeExpired,
-  startVideoCall, endVideoCall, robotCall, deleteMyAccount, sendTestAlert, postHealth, createInviteCode, updateGuardians, updateMyProfile, ackIncident, escalateDue, notifyOffline, dailySummary, notifyUsers,
+  startVideoCall, endVideoCall, robotCall, robotStartCall, answerRobotCall, deleteMyAccount, sendTestAlert, postHealth, createInviteCode, updateGuardians, updateMyProfile, ackIncident, escalateDue, notifyOffline, dailySummary, notifyUsers,
 };
