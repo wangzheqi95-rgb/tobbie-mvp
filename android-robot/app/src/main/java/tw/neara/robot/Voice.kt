@@ -103,7 +103,8 @@ class Voice(private val ctx: Context, private val prefs: Prefs) {
                 override fun onPartialResults(b: Bundle?) {
                     val t = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: return
                     text = t
-                    if (earlyStop && Replies.classify(t) != Answer.NONE) round.complete(true)
+                    // 只有「求救」聽到一半就停；「沒事」要等整句說完（「沒有…力氣起來」「好…痛」說到一半會被誤判成沒事）
+                    if (earlyStop && Replies.classify(t) == Answer.HELP) round.complete(true)
                 }
                 override fun onResults(b: Bundle?) {
                     b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { text = it }

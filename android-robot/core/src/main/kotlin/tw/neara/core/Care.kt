@@ -20,17 +20,22 @@ enum class Answer { OK, HELP, NONE }
 
 /** 長者回答的判讀（規則式，本機執行，不交給 AI；對應提案 4.5「回應分類」）。 */
 object Replies {
-    val OK_WORDS = listOf("沒事", "我很好", "還好", "不用", "沒關係", "我沒事", "OK", "ok", "好得很")
-    val HELP_WORDS = listOf("救命", "幫忙", "幫我", "好痛", "很痛", "不好", "起不來", "救護車")
+    // 「您還好嗎？是不是跌倒了？」一般人會回「沒有」「好」「沒跌倒」，這些都要認得
+    val OK_WORDS = listOf("沒事", "我很好", "還好", "不用", "沒關係", "我沒事", "OK", "ok", "好得很",
+        "沒有", "沒跌倒", "沒怎樣", "很好", "好", "不用擔心", "我在這", "不痛", "沒痛", "可以")
+    val HELP_WORDS = listOf("救命", "幫忙", "幫我", "好痛", "很痛", "不好", "起不來", "救護車",
+        "動不了", "爬不起來", "沒力", "沒有力", "痛", "站不起來", "頭暈")
+    /** 這些說法裡雖然有求救詞，其實是沒事（先拿掉再判斷）。 */
+    private val NEGATED_HELP = listOf("不痛", "沒痛", "不會痛", "不用幫忙", "不用幫", "不需要幫")
     val EMERGENCY_WORDS = listOf("救命", "跌倒", "好痛", "很痛", "起不來", "救護車", "胸口痛", "頭好暈", "喘不過氣")
     val BYE_WORDS = listOf("掰掰", "拜拜", "再見", "不聊", "不要聊", "不想聊", "結束", "先這樣", "我要睡了", "去忙", "晚安", "好了好了")
 
     fun classify(text: String?): Answer {
         if (text.isNullOrBlank()) return Answer.NONE
-        val help = HELP_WORDS.any { text.contains(it) }
-        if (help && !text.contains("不用")) return Answer.HELP
+        // 求救優先（寧可多問）：「沒有力氣起來」「好痛」都算求救；「不痛」「不用幫忙」這種否定說法先拿掉
+        val stripped = NEGATED_HELP.fold(text) { t, w -> t.replace(w, "") }
+        if (HELP_WORDS.any { stripped.contains(it) }) return Answer.HELP
         if (OK_WORDS.any { text.contains(it) }) return Answer.OK
-        if (help) return Answer.HELP
         return Answer.NONE
     }
 

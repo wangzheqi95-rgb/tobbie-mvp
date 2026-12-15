@@ -391,6 +391,7 @@ class CareController(
             cloud.saveIncident(inc, null, false)
             ui.log("長者表示沒事，已取消")
             cooldown()
+            detector.vanishMutedUntil = now() + VANISH_MUTE_MS // 10 分鐘內不再因「看不到人」而問
             return
         }
 
@@ -542,7 +543,8 @@ class CareController(
                 ui.bubble(p); voice.speak(p)
                 val heard = voice.listen(8, earlyStop = true)
                 if (heard.text.isNotBlank()) { lastTalkAt = now(); ui.log("$name：${heard.text}") }
-                if (heard.answer == Answer.HELP || Replies.isEmergency(heard.text)) { endChat(); fall(detector.lastPx, FallReason.CHAT); return@launch }
+                // 聊天中只看緊急詞（救命、跌倒、起不來…）；「痛」「頭暈」這類詞在聊天裡太常見，不直接當跌倒
+                if (Replies.isEmergency(heard.text)) { endChat(); fall(detector.lastPx, FallReason.CHAT); return@launch }
                 if (heard.text.isNotBlank()) { answered = true; break }
                 if (i == 0) ui.info("沒聽到回應，再問一次…")
             }
@@ -842,6 +844,8 @@ class CareController(
     }
 
     companion object {
+        /** 回答「沒事」後，多久內不再因「消失」詢問。 */
+        const val VANISH_MUTE_MS = 10 * 60_000L
         const val TAG = "Neara"
         /** 即時語音：兩邊都沒說話 25 秒就結束；一次最長 20 分鐘。 */
         const val LIVE_IDLE_MS = 25_000L

@@ -227,6 +227,9 @@ fun main(args: Array<String>) {
     check("好痛 → HELP", Replies.classify("好痛起不來") == Answer.HELP)
     check("不用幫忙 → OK（含「不用」不算求救）", Replies.classify("不用幫忙") == Answer.OK)
     check("空白 → NONE", Replies.classify("") == Answer.NONE)
+    for (ok in listOf("沒有", "沒有啦", "沒有跌倒", "好", "很好啊", "沒怎樣", "不用擔心", "我在這裡", "不痛")) check("「$ok」→ 沒事", Replies.classify(ok) == Answer.OK, "${Replies.classify(ok)}")
+    for (help in listOf("沒有力氣起來", "動不了", "爬不起來", "腳好痛", "痛", "頭暈", "不好")) check("「$help」→ 求救", Replies.classify(help) == Answer.HELP, "${Replies.classify(help)}")
+    check("「嗯」→ 聽不懂", Replies.classify("嗯") == Answer.NONE)
     check("緊急詞", Replies.isEmergency("我剛剛跌倒了") && !Replies.isEmergency("今天天氣很好"))
 
     // ---- 軀幹角度
@@ -278,6 +281,14 @@ fun main(args: Array<String>) {
         d.cameraMoving(1000) // 很早之前動過，已經結束
         val f = feed(d, falling.mapIndexed { i, p -> (2500L + i * 100) to listOf(p) } + seq(3000, 7500, emptyList()))
         check("機器人動完 2 秒後，真的往下掉消失還是會問", f?.reason == FallReason.VANISH, "$f")
+    }
+    run {
+        val d = FallDetector(); d.vanishMutedUntil = 60_000
+        val falling = (0 until 5).map { i -> pose(0.25f to (0.30f + i * 0.08f), 0.25f to (0.60f + i * 0.06f)) }
+        val f = feed(d, seq(0, 2500, listOf(STAND)) + falling.mapIndexed { i, p -> (2500L + i * 100) to listOf(p) } + seq(3000, 7500, emptyList()))
+        check("剛回答沒事的 10 分鐘內，消失不再問", f == null, "$f")
+        val lie = feed(d, seq(8000, 10_000, listOf(STAND)) + seq(10_000, 16_000, listOf(LIE)))
+        check("剛回答沒事，看到躺平還是會問", lie?.reason == FallReason.LYING, "$lie")
     }
     // ---- 站著走出畫面 → 不算
     run {

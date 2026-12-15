@@ -76,6 +76,8 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
     private var lastSeenMs = 0L
     private var vanishRisk = false
     private var motionUntil = 0L
+    /** 長輩剛回答「沒事」：這段時間內「消失」不再觸發詢問（躺平、緊急詞照常）。 */
+    var vanishMutedUntil = 0L
 
     /**
      * 機器人自己在動（轉向、前進、後退）時呼叫，until＝動作結束再加 2 秒。
@@ -163,7 +165,7 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
     }
 
     private fun noPerson(nowMs: Long, armed: Boolean): Observation {
-        if (nowMs < motionUntil) vanishRisk = false // 機器人在動時人離開畫面，不算消失
+        if (nowMs < motionUntil || nowMs < vanishMutedUntil) vanishRisk = false // 機器人在動時、或剛回答沒事，人離開畫面不算消失
         if (lastSeenMs > 0 && vanishRisk) {
             val gone = (nowMs - lastSeenMs) / 1000.0
             if (armed && gone >= cfg.vanishSec) {
