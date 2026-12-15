@@ -545,6 +545,19 @@ private fun incidentThreadTest() {
     stop = true; writer.join()
     check("事件：一邊加骨架一邊存檔不會閃退", ok && inc.post.isNotEmpty())
 
+    // ---- 喚醒詞（sherpa-onnx 拼音單位）
+    check("喚醒詞：小安的拼音單位", WakeWords.tokensFromPinyin("xiǎo ān") == WakeWords.DEFAULT_WAKE_TOKENS, WakeWords.tokensFromPinyin("xiǎo ān"))
+    check("喚醒詞：捲舌聲母、零聲母、y/w", WakeWords.tokensFromPinyin("zhāng shān ér wǒ yǒu") == "zh āng sh ān ér w ǒ y ǒu", WakeWords.tokensFromPinyin("zhāng shān ér wǒ yǒu"))
+    check("喚醒詞：緊急詞跟 text2token 一樣", WakeWords.EMERGENCY.getValue("救護車") == WakeWords.tokensFromPinyin("jiù hù chē"))
+    run {
+        val known = setOf("x", "iǎo", "ān", "j", "iù", "m", "ìng", "d", "iē", "ǎo", "h", "t", "òng", "ù", "ch", "ē", "q", "ǐ", "b", "l", "ái", "āng", "w", "ǒ")
+        val (kw, skipped) = WakeWords.keywords("小安", WakeWords.DEFAULT_WAKE_TOKENS, known)
+        check("喚醒詞：關鍵詞字串", kw.startsWith("x iǎo ān @小安/j iù m ìng @救命") && kw.split("/").size == 7 && skipped.isEmpty(), kw)
+        val (kw2, sk2) = WakeWords.keywords("阿福", "zz ū", known)
+        check("喚醒詞：不認得的拼音就跳過，緊急詞還在", sk2 == listOf("阿福") && kw2.split("/").size == 6, "$sk2")
+    }
+    check("喚醒詞：靈敏度高比較容易觸發", WakeWords.sensitivity("high").threshold < WakeWords.sensitivity("mid").threshold && WakeWords.sensitivity("low").threshold > WakeWords.sensitivity("mid").threshold)
+
     // ---- 遠距離收音（自動增益）
     run {
         fun tone(amp: Int) = ShortArray(1600) { (amp * kotlin.math.sin(it * 0.2)).toInt().toShort() }

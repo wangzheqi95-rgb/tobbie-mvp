@@ -396,6 +396,7 @@ class MainActivity : AppCompatActivity(), CareUi {
         log = { log(it) },
         agcOn = { prefs.wakeAgc },
         sourceName = { prefs.micSource },
+        sensitivity = { prefs.wakeSensitivity },
     ).also { w -> w.meter = { row -> care.vision?.recordWake(row) } }
 
     private fun voiceStatusText(): String {

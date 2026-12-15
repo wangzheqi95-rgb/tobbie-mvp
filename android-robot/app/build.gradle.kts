@@ -53,8 +53,7 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$camerax")
     implementation("androidx.camera:camera-view:$camerax")
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
-    implementation("com.alphacephei:vosk-android:0.3.75@aar")              // 離線喚醒詞（一直在聽）
-    implementation("net.java.dev.jna:jna:5.18.1@aar")
+    implementation(files("libs/sherpa-onnx-2.0.4.aar"))                  // 離線喚醒詞（一直在聽）：sherpa-onnx 關鍵詞偵測，建置時下載
     implementation("androidx.health.connect:connect-client:1.1.0-alpha07") // 智慧手錶（Health Connect）
     implementation(platform("com.google.firebase:firebase-bom:33.5.1"))
     implementation("com.google.firebase:firebase-messaging")             // 視訊來電響鈴
@@ -95,23 +94,50 @@ val downloadSegModel by tasks.registering {
             .openStream().use { input -> out.outputStream().use { input.copyTo(it) } }
     }
 }
-// 離線語音：Vosk 中文小模型（Apache 2.0，約 42 MB）。解壓到 assets/model-cn，並寫 uuid（模型版本，換版本時機器人會重新解壓）
-val downloadVoskModel by tasks.registering {
-    val dir = file("src/main/assets/model-cn")
-    outputs.dir(dir)
-    onlyIf { !file("src/main/assets/model-cn/uuid").exists() }
+// 離線喚醒詞：sherpa-onnx 關鍵詞偵測（Apache 2.0）。函式庫（.aar，約 58 MB，含各種 CPU 的原生程式）下載到 libs/
+val sherpaVersion = "2.0.4"
+val sherpaAar = file("libs/sherpa-onnx-$sherpaVersion.aar")
+val downloadSherpaAar by tasks.registering {
+    outputs.file(sherpaAar)
+    onlyIf { !sherpaAar.exists() }
     doLast {
-        val zip = layout.buildDirectory.file("tmp/vosk-cn.zip").get().asFile
-        zip.parentFile.mkdirs()
-        URL("https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip").openStream().use { input -> zip.outputStream().use { input.copyTo(it) } }
-        delete(dir)
-        copy {
-            from(zipTree(zip))
-            into(dir)
-            eachFile { relativePath = RelativePath(true, *relativePath.segments.drop(1).toTypedArray()) } // 去掉最外層資料夾
-            includeEmptyDirs = false
-        }
-        file("src/main/assets/model-cn/uuid").writeText("vosk-model-small-cn-0.22")
+        sherpaAar.parentFile.mkdirs()
+        URL("https://github.com/k2-fsa/sherpa-onnx/releases/download/v$sherpaVersion/sherpa-onnx-$sherpaVersion.aar")
+            .openStream().use { input -> sherpaAar.outputStream().use { input.copyTo(it) } }
     }
 }
-tasks.named("preBuild") { dependsOn(downloadPoseModel, downloadFaceModel, downloadSegModel, downloadVoskModel) }
+// 喚醒詞模型：WenetSpeech 中文 3.3M（模型說明寫 Apache 2.0；商用前要再確認訓練資料的授權）。只取用得到的 4 個檔（約 5.7 MB）到 assets/kws
+val downloadKwsModel by tasks.registering {
+    val dir = file("src/main/assets/kws")
+    outputs.dir(dir)
+    onlyIf { !file("src/main/assets/kws/keywords.txt").exists() }
+    doLast {
+        val name = "sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01"
+        val tar = layout.buildDirectory.file("tmp/kws.tar.bz2").get().asFile
+        tar.parentFile.mkdirs()
+        URL("https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/$name.tar.bz2").openStream().use { input -> tar.outputStream().use { input.copyTo(it) } }
+        delete(dir)
+        val pick = mapOf(
+            "tokens.txt" to "tokens.txt",
+            "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx" to "encoder.int8.onnx",
+            "decoder-epoch-12-avg-2-chunk-16-left-64.onnx" to "decoder.onnx",
+            "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx" to "joiner.int8.onnx",
+        )
+        copy {
+            from(tarTree(resources.bzip2(tar)))
+            include(pick.keys.map { "$name/$it" })
+            eachFile { relativePath = RelativePath(true, pick.getValue(relativePath.lastName)) }
+            includeEmptyDirs = false
+            into(dir)
+        }
+        // 預設關鍵詞檔（實際用的在 WakeListener 依機器人名字產生）
+        file("src/main/assets/kws/keywords.txt").writeText("x iǎo ān @小安\nj iù m ìng @救命\n")
+    }
+}
+// 舊的 Vosk 模型（改用 sherpa-onnx 後不用了，約 42 MB）：留在電腦上的話會被打包進 App，先刪掉
+val removeVoskModel by tasks.registering {
+    val old = file("src/main/assets/model-cn")
+    onlyIf { old.exists() }
+    doLast { delete(old) }
+}
+tasks.named("preBuild") { dependsOn(downloadPoseModel, downloadFaceModel, downloadSegModel, downloadSherpaAar, downloadKwsModel, removeVoskModel) }

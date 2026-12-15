@@ -179,6 +179,8 @@ class SettingsActivity : AppCompatActivity() {
 
         title("對話與聲音")
         check("遠距離收音放大：叫名字時，遠處小聲的聲音先自動放大（最多 8 倍）再辨識", { prefs.wakeAgc }, { prefs.wakeAgc = it })
+        val levels = listOf("low" to "低（比較不會誤叫醒）", "mid" to "中（預設）", "high" to "高（遠處比較叫得到）")
+        spinner("喚醒靈敏度（叫名字的反應）", levels.map { it.second }, levels.indexOfFirst { it.first == prefs.wakeSensitivity }.coerceAtLeast(1)) { prefs.wakeSensitivity = levels[it].first }
         val sources = listOf("voice_recognition" to "語音辨識（預設）", "mic" to "一般麥克風", "unprocessed" to "原始收音（不經手機處理）")
         spinner("收音模式（遠處叫不到時可以換換看；下次開始聽時生效）", sources.map { it.second }, sources.indexOfFirst { it.first == prefs.micSource }.coerceAtLeast(0)) { prefs.micSource = sources[it].first }
         num("語速（0.6–1.2）", { prefs.speechRate }, { prefs.speechRate = (it.toFloatOrNull() ?: 0.9f).coerceIn(0.6f, 1.2f) })

@@ -1,0 +1,58 @@
+package tw.neara.core
+
+/**
+ * 喚醒詞與緊急詞（給 sherpa-onnx 關鍵詞偵測模型用）。
+ * 模型的單位是拼音的「聲母＋韻母」（例如「小安」＝ x iǎo ān），所以每個詞都要先換成這種格式。
+ *  - 緊急詞固定，事先換好（用 sherpa-onnx 的 text2token 產生、核對過）
+ *  - 喚醒詞（機器人的名字）家屬可以改：手機上用 Android 內建的「漢字轉拼音」再拆成聲母＋韻母
+ */
+object WakeWords {
+    const val DEFAULT_WAKE = "小安"
+    const val DEFAULT_WAKE_TOKENS = "x iǎo ān"
+
+    /** 緊急詞（繁體，對應 Replies.EMERGENCY_WORDS）→ 拼音單位。 */
+    val EMERGENCY: Map<String, String> = linkedMapOf(
+        "救命" to "j iù m ìng",
+        "跌倒" to "d iē d ǎo",
+        "好痛" to "h ǎo t òng",
+        "救護車" to "j iù h ù ch ē",
+        "起不來" to "q ǐ b ù l ái",
+        "幫幫我" to "b āng b āng w ǒ",
+    )
+
+    private val INITIALS = listOf("zh", "ch", "sh", "b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h", "j", "q", "x", "r", "z", "c", "s", "y", "w")
+
+    /** 一個音節（帶聲調，例如 xiǎo）拆成聲母＋韻母；沒有聲母的（ān）就只有韻母。 */
+    fun syllable(s0: String): List<String> {
+        val s = s0.trim().lowercase()
+        if (s.isEmpty()) return emptyList()
+        val ini = INITIALS.firstOrNull { s.startsWith(it) && s.length > it.length }
+        return if (ini == null) listOf(s) else listOf(ini, s.substring(ini.length))
+    }
+
+    /** 「xiǎo ān」→「x iǎo ān」。 */
+    fun tokensFromPinyin(pinyin: String): String =
+        pinyin.trim().split(Regex("[\\s']+")).flatMap { syllable(it) }.joinToString(" ")
+
+    /**
+     * 組成模型要的關鍵詞字串：「x iǎo ān @小安/j iù m ìng @救命/…」。
+     * known＝模型認得的拼音單位（tokens.txt）；有不認得的單位就跳過那個詞（並回報），不讓整個模型載入失敗。
+     */
+    fun keywords(wakeLabel: String, wakeTokens: String, known: Set<String>?): Pair<String, List<String>> {
+        val all = linkedMapOf(wakeLabel to wakeTokens).apply { EMERGENCY.forEach { (k, v) -> if (k != wakeLabel) put(k, v) } }
+        val skipped = mutableListOf<String>()
+        val lines = all.mapNotNull { (label, tokens) ->
+            val ok = tokens.isNotBlank() && (known == null || tokens.split(" ").all { it in known })
+            if (!ok) { skipped += label; null } else "$tokens @${label.replace(" ", "_")}"
+        }
+        return lines.joinToString("/") to skipped
+    }
+
+    /** 喚醒靈敏度：低＝比較不會誤叫醒、高＝遠處比較叫得到。threshold 越低越容易觸發，score 越高越容易觸發。 */
+    data class Sensitivity(val threshold: Float, val score: Float)
+    fun sensitivity(level: String): Sensitivity = when (level) {
+        "high" -> Sensitivity(0.15f, 2.0f)
+        "low" -> Sensitivity(0.35f, 1.0f)
+        else -> Sensitivity(0.25f, 1.5f)
+    }
+}
