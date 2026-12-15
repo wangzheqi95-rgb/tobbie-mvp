@@ -312,6 +312,49 @@ function liveSetup({ model, name, ctx, voice, handle }) {
   };
 }
 
+// ------------------------------------------------------------------ 跌倒詢問（即時語音：長輩可以插話）
+/** 跌倒詢問只有一個工具：回報長輩的狀況。最後要不要警報由機器人程式決定，AI 只負責聽懂。 */
+const CONFIRM_TOOLS = [{
+  functionDeclarations: [{
+    name: "report_status",
+    description: "聽到長輩的回答後立刻呼叫。ok＝長輩說沒事、沒有跌倒、很好；help＝跌倒了、會痛、不舒服、起不來、沒力氣、要幫忙、救命；unclear＝聽不清楚、答非所問、沒回答。",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        status: { type: "STRING", enum: ["ok", "help", "unclear"], description: "長輩的狀況" },
+        said: { type: "STRING", description: "長輩說了什麼（簡短）" },
+      },
+      required: ["status"],
+    },
+  }],
+}];
+
+/** 跌倒詢問的系統提示：只問狀況、不聊別的；不確定就不要當作沒事。 */
+function confirmPrompt(name, reason) {
+  return `你是居家照護機器人，正在確認長輩（稱呼：${name}）的安全。剛剛偵測到：${reason || "疑似跌倒"}。
+請說台灣華語，口氣溫暖、冷靜，一次只說一句短話。
+第一句：用很短的話問${name}還好嗎。長輩隨時可能打斷你，被打斷就停下來聽。
+聽到回答就立刻呼叫 report_status。只要有一點不確定長輩是不是真的沒事，就用 help 或 unclear，絕對不要猜 ok。
+長輩說會痛、不舒服、起不來、沒力氣、頭暈、喘，都算 help。
+呼叫 report_status 之後，照工具回給你的話說，不要自己決定要不要通知家人。
+不要聊其他事情，不要提到打電話、LINE 或其他功能。`;
+}
+
+/** 跌倒詢問的即時語音設定（鎖在臨時通行證裡）。 */
+function liveConfirmSetup({ model, name, reason, voice }) {
+  return {
+    model: `models/${model}`,
+    generationConfig: {
+      responseModalities: ["AUDIO"],
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: LIVE_VOICES[voice] ? voice : "Aoede" } } },
+    },
+    systemInstruction: { parts: [{ text: confirmPrompt(name, reason) }] },
+    tools: CONFIRM_TOOLS,
+    inputAudioTranscription: {},
+    outputAudioTranscription: {},
+  };
+}
+
 /** 即時語音的工具呼叫 → 要回給 AI 的結果（result）＋機器人要做的事（action）。 */
 async function resolveLiveCall(call, deps) {
   const a = call.args || {};
@@ -325,5 +368,5 @@ async function resolveLiveCall(call, deps) {
   return { result: r.reply, ...(r.action ? { action: r.action } : {}) };
 }
 
-module.exports = { toolsFor, LIVE_MODELS, LIVE_VOICES, LIVE_TOOLS, livePrompt, liveSetup, resolveLiveCall,
+module.exports = { toolsFor, LIVE_MODELS, LIVE_VOICES, LIVE_TOOLS, livePrompt, liveSetup, resolveLiveCall, CONFIRM_TOOLS, confirmPrompt, liveConfirmSetup,
   taipeiNow, lunarDay, TOOLS, assistantPrompt, geminiAssist, weatherText, normCity, CITIES, findContact, resolveCall, nextDate };

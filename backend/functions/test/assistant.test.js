@@ -395,3 +395,16 @@ test("沒有任何家人綁 LINE／有電話：不給 AI「傳 LINE」「打電�
   const ln = live.tools[0].functionDeclarations.map((f) => f.name);
   assert.ok(!ln.includes("send_line") && ln.includes("report_emergency"), "即時語音也一樣，但緊急回報一定在");
 });
+
+test("跌倒詢問（即時語音）：只有回報狀況一個工具，不確定不能當沒事", () => {
+  const s = A.liveConfirmSetup({ model: "m", name: "王阿嬤", reason: "長者往下掉後消失在畫面中", voice: "Kore" });
+  const names = s.tools[0].functionDeclarations.map((f) => f.name);
+  assert.deepStrictEqual(names, ["report_status"], "不能打電話、傳 LINE");
+  assert.deepStrictEqual(s.tools[0].functionDeclarations[0].parameters.properties.status.enum, ["ok", "help", "unclear"]);
+  const p = s.systemInstruction.parts[0].text;
+  assert.match(p, /王阿嬤/);
+  assert.match(p, /長者往下掉後消失在畫面中/);
+  assert.match(p, /絕對不要猜 ok/);
+  assert.strictEqual(s.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, "Kore");
+  assert.ok(!("sessionResumption" in s), "跌倒詢問很短，不用接續");
+});

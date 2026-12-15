@@ -192,12 +192,14 @@ class Cloud(private val prefs: Prefs, private val filesDir: File) {
     data class LiveInfo(val token: String, val model: String, val url: String)
 
     /** 向後端拿一張即時語音的臨時通行證（設定都鎖在裡面）。resume：接續上一段。失敗回傳 null。 */
-    suspend fun liveSession(name: String, resume: String? = null): LiveInfo? = withContext(Dispatchers.IO) {
+    suspend fun liveSession(name: String, resume: String? = null, mode: String? = null, reason: String? = null): LiveInfo? = withContext(Dispatchers.IO) {
         if (!enabled || prefs.deviceKey == null) return@withContext null
         runCatching {
             val body = JSONObject().put("name", name).put("city", prefs.city).put("voice", prefs.liveVoice)
                 .put("reminders", runCatching { JSONArray(prefs.remindersJson) }.getOrDefault(JSONArray()))
             if (resume != null) body.put("resume", resume)
+            if (mode != null) body.put("mode", mode) // "confirm"＝跌倒詢問（只問狀況，長輩可以插話）
+            if (reason != null) body.put("reason", reason)
             val r = req("POST", "/api/device/live-session", body.toString())
             LiveInfo(r.getString("token"), r.getString("model"), r.getString("url"))
         }.onFailure { lastError = it.message }.getOrNull()

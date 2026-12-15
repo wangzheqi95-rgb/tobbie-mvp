@@ -398,7 +398,10 @@ async function liveSession(deps, dev, body) {
   let lastErr = null;
   for (const model of deps.liveModels || A.LIVE_MODELS) {
     try {
-      const token = await deps.liveToken(A.liveSetup({ model, name, ctx, voice, handle }));
+      const setup = body.mode === "confirm"
+        ? A.liveConfirmSetup({ model, name, voice, reason: String(body.reason || "").slice(0, 60) }) // 跌倒詢問：只問狀況
+        : A.liveSetup({ model, name, ctx, voice, handle });
+      const token = await deps.liveToken(setup);
       return { token, model, voice, url: LIVE_WS_URL };
     } catch (e) { lastErr = e; console.warn("live token failed", model, e.message); }
   }

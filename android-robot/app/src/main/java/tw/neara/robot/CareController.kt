@@ -365,7 +365,10 @@ class CareController(
 
             // CONFIRM：最多問兩次；長輩也可以直接按畫面上的按鈕回答
             setState(CareState.CONFIRM)
-            val prompts = listOf(Lines.ask1(name, reason), Lines.ask2(name))
+            // 先用即時語音問（長輩可以在機器人說話途中回答）；連不上才用下面的固定問答
+            liveConfirm(inc, reason)?.let { result = it }
+            val prompts = if (result != Answer.NONE || liveConfirmTried) emptyList() else listOf(Lines.ask1(name, reason), Lines.ask2(name))
+            liveConfirmTried = false
             for ((i, p) in prompts.withIndex()) {
                 buttonAnswer?.let { result = it }
                 if (result != Answer.NONE) break
@@ -763,6 +766,78 @@ class CareController(
         } finally {
             live.close()
             liveActive = false
+            ui.micBusy(false)
+        }
+    }
+
+    /** 這次跌倒詢問有沒有用即時語音問完（問完但聽不懂＝不再用固定問答重問，直接照規則警報）。 */
+    private var liveConfirmTried = false
+
+    /**
+     * 跌倒詢問改用即時語音：AI 先開口問，長輩在 AI 說話途中就能回答（有回音消除）。
+     * AI 只負責聽懂，回報 ok／help／unclear；最後要不要警報由這裡照規則決定：
+     *  - ok → 沒事；help → 警報；unclear 兩次或 25 秒沒有結果 → 跟固定問答一樣當作沒回應（警報）
+     *  - 按畫面按鈕隨時優先
+     * 回傳 null＝沒用即時語音（沒開、連不上、中途斷線），呼叫端改用固定問答。
+     */
+    private suspend fun liveConfirm(inc: Incident, reason: FallReason): Answer? {
+        val factory = liveFactory ?: return null
+        if (prefs.chatMode != "live" || !cloud.enabled) return null
+        val info = cloud.liveSession(name, mode = "confirm", reason = reason.label) ?: run { ui.log("跌倒詢問：即時語音連不上，改用固定問答"); return null }
+        val ch = Channel<LiveEv>(Channel.UNLIMITED)
+        val live = factory(info, object : LiveChat.Events {
+            override fun onTurn(user: String, reply: String) { ch.trySend(LiveEv.Turn(user, reply)) }
+            override fun onActivity() {}
+            override suspend fun onTool(name: String, args: org.json.JSONObject): String {
+                val d = CompletableDeferred<String>(); ch.trySend(LiveEv.Tool(name, args, d)); return d.await()
+            }
+            override fun onGoAway() {}
+            override fun onClosed(reason: String?) { ch.trySend(LiveEv.Closed(0, reason)) }
+        })
+        ui.micBusy(true)
+        try {
+            if (!live.connect(5000)) { ui.log("跌倒詢問：即時語音連不上，改用固定問答"); return null }
+            live.sendText("（系統訊息，不要念出來）現在開始，請用一句很短的話問：「${Lines.ask1(name, reason)}」")
+            ui.info("詢問中：直接回答就好，機器人說話時也可以插話")
+            var unclear = 0
+            val deadline = now() + 25_000
+            while (now() < deadline) {
+                buttonAnswer?.let { liveConfirmTried = true; return it }
+                val ev = withTimeoutOrNull(300) { ch.receive() } ?: continue
+                when (ev) {
+                    is LiveEv.Turn -> {
+                        if (ev.reply.isNotBlank()) { ui.bubble(ev.reply); inc.say("機器人", ev.reply, now()) }
+                        if (ev.user.isNotBlank()) { inc.say(name, ev.user, now()); ui.log("$name：${ev.user}") }
+                    }
+                    is LiveEv.Tool -> {
+                        if (ev.name != "report_status") { ev.reply.complete("這個功能現在不能用。"); continue }
+                        val status = ev.args.optString("status")
+                        val said = ev.args.optString("said")
+                        // 規則再檢查一次：AI 說沒事，但長輩的話裡有求救詞 → 不算沒事
+                        val answer = when {
+                            status == "help" -> Answer.HELP
+                            status == "ok" && Replies.classify(said) == Answer.HELP -> Answer.HELP
+                            status == "ok" -> Answer.OK
+                            else -> Answer.NONE
+                        }
+                        val verdict = when (answer) { Answer.OK -> "沒事"; Answer.HELP -> "求救"; else -> "無法判斷" }
+                        inc.say(name, "${said.ifBlank { "（沒有回應）" }}　→ 判讀：$verdict（即時語音）", now())
+                        ui.log("跌倒詢問（即時語音）：${said.ifBlank { "沒有回應" }} → $verdict")
+                        if (answer != Answer.NONE) { ev.reply.complete(if (answer == Answer.OK) "長輩沒事。" else "已經在通知家人。"); liveConfirmTried = true; return answer }
+                        unclear++
+                        if (unclear >= 2) { ev.reply.complete("好。"); liveConfirmTried = true; return Answer.NONE }
+                        ev.reply.complete("沒有聽清楚。請再用一句很短的話問一次，例如：「${Lines.ask2(name)}」")
+                    }
+                    is LiveEv.Closed -> { ui.log("跌倒詢問：即時語音中斷${ev.reason?.let { "（$it）" } ?: ""}，改用固定問答"); return null }
+                    is LiveEv.GoAway -> {}
+                }
+            }
+            ui.log("跌倒詢問（即時語音）：25 秒沒有回應")
+            inc.say(name, "（沒有回應）　→ 判讀：無法判斷（即時語音）", now())
+            liveConfirmTried = true
+            return Answer.NONE
+        } finally {
+            live.close()
             ui.micBusy(false)
         }
     }
