@@ -157,7 +157,26 @@ private fun followTests() {
         f.update(0.8, 0.2, false, 100_000) // 最後看到在右邊（同時轉了一次）
         var turns = 0
         for (t in 105_000L..160_000L step 1000) { val m = f.update(null, null, false, t); if (m is FollowMove.Turn) { turns++; check("找人往最後看到的一側轉", m.side == 'R') } }
-        check("人不見了最多找 3 次", turns == 3, "$turns")
+        check("人不見了最多找 5 次（約一圈）就停", turns == 5, "$turns")
+    }
+    run {
+        val f = FollowPlanner()
+        f.update(0.5, 0.25, false, 100_000)
+        val first = f.update(null, null, false, 103_500)
+        check("找人：第一下馬上轉", first is FollowMove.Turn)
+        check("找人：轉完要停 2 秒才轉下一下", f.update(null, null, false, 105_000) == null && f.update(null, null, false, 106_400) is FollowMove.Turn)
+        // 轉完一圈後，轉頭時一閃而過的誤判（0.3 秒）不會讓它重新找
+        var t = 106_400L
+        while (f.searches < 5) { t += 3000; f.update(null, null, false, t) }
+        f.update(0.5, 0.25, false, t + 100); f.update(0.5, 0.25, false, t + 400)
+        var again = 0
+        for (tt in (t + 500)..(t + 30_000) step 500) if (f.update(null, null, false, tt) is FollowMove.Turn) again++
+        check("找人：一閃而過的誤判不會重新開始轉", again == 0, "$again")
+        // 穩定看到 1 秒以上才算找到，之後再不見才會重新找
+        val g = FollowPlanner(); g.update(0.5, 0.25, false, 200_000)
+        var u = 200_000L; while (g.searches < 5) { u += 3000; g.update(null, null, false, u) }
+        for (k in 0..12) g.update(0.5, 0.25, false, u + 100 + k * 100L)
+        check("找人：穩定看到 1 秒以上次數歸零", g.searches == 0, "${g.searches}")
     }
 }
 
@@ -241,6 +260,24 @@ fun main(args: Array<String>) {
         val frames = seq(0, 2500, listOf(STAND)) + falling.mapIndexed { i, p -> (2500L + i * 100) to listOf(p) } + seq(3000, 7500, emptyList())
         val f = feed(d, frames)
         check("往下掉後消失 3 秒 → Fall(VANISH)", f?.reason == FallReason.VANISH, "$f")
+    }
+    // ---- 機器人自己在動時「往下掉＋消失」→ 不算（畫面晃、人被轉出畫面）
+    run {
+        val d = FallDetector()
+        val falling = (0 until 5).map { i -> pose(0.25f to (0.30f + i * 0.08f), 0.25f to (0.60f + i * 0.06f)) }
+        val stand = seq(0, 2500, listOf(STAND))
+        val f0 = feed(d, stand)
+        d.cameraMoving(2400 + 800 + 2000) // 2.4 秒開始轉 0.8 秒，停下後 2 秒內都算在動
+        val f = feed(d, falling.mapIndexed { i, p -> (2500L + i * 100) to listOf(p) } + seq(3000, 9000, emptyList()))
+        check("機器人在動時往下掉後消失 → 不判定", f0 == null && f == null, "$f")
+    }
+    run {
+        val d = FallDetector()
+        val falling = (0 until 5).map { i -> pose(0.25f to (0.30f + i * 0.08f), 0.25f to (0.60f + i * 0.06f)) }
+        feed(d, seq(0, 2500, listOf(STAND)))
+        d.cameraMoving(1000) // 很早之前動過，已經結束
+        val f = feed(d, falling.mapIndexed { i, p -> (2500L + i * 100) to listOf(p) } + seq(3000, 7500, emptyList()))
+        check("機器人動完 2 秒後，真的往下掉消失還是會問", f?.reason == FallReason.VANISH, "$f")
     }
     // ---- 站著走出畫面 → 不算
     run {

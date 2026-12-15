@@ -75,6 +75,16 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
     private var fastFall = false
     private var lastSeenMs = 0L
     private var vanishRisk = false
+    private var motionUntil = 0L
+
+    /**
+     * 機器人自己在動（轉向、前進、後退）時呼叫，until＝動作結束再加 2 秒。
+     * 這段時間畫面會晃，人也可能因為機器人轉開而離開畫面，所以不算「往下掉」也不算「消失」，
+     * 之前記的髖部軌跡清掉，避免動完後拿晃動時的位置比較。
+     */
+    fun cameraMoving(until: Long) {
+        motionUntil = maxOf(motionUntil, until); vanishRisk = false; hipTrail.clear()
+    }
     private val hipTrail = ArrayDeque<Pair<Long, Double>>()
     private var uprightStreakFrom: Long? = null
     private var lastUprightFrameMs = 0L
@@ -107,7 +117,9 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
         hipTrail.addLast(nowMs to primary.hipY)
         while (hipTrail.isNotEmpty() && nowMs - hipTrail.first().first > 1500) hipTrail.removeFirst()
         val old = hipTrail.firstOrNull { nowMs - it.first >= 800 } ?: hipTrail.first()
-        val dropping = primary.hipY - old.second > cfg.dropRatio
+        val camMoving = nowMs < motionUntil
+        if (camMoving) hipTrail.clear()
+        val dropping = !camMoving && primary.hipY - old.second > cfg.dropRatio
         // 還沒確認是人時，直立的骨架還要比例像人（椅子、外套湊出來的假骨架常常比例怪怪的）
         val up = poses.mapNotNull { p -> measure(p, aspect, cfg.minVisibility)?.let { p to it } }
             .filter { (p, m) -> m.deg < cfg.uprightDeg && (confirmed || PersonCheck.plausible(p, aspect, cfg.minVisibility)) }
@@ -124,7 +136,7 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
             }
             if (deg < cfg.uprightDeg) { lyingSince = null; fastFall = false }
         }
-        vanishRisk = confirmed && (dropping || deg > 45) && near(primary.hipX)
+        vanishRisk = !camMoving && confirmed && (dropping || deg > 45) && near(primary.hipX)
 
         if (!confirmed) {
             lyingSince = null; fastFall = false
@@ -151,6 +163,7 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
     }
 
     private fun noPerson(nowMs: Long, armed: Boolean): Observation {
+        if (nowMs < motionUntil) vanishRisk = false // 機器人在動時人離開畫面，不算消失
         if (lastSeenMs > 0 && vanishRisk) {
             val gone = (nowMs - lastSeenMs) / 1000.0
             if (armed && gone >= cfg.vanishSec) {

@@ -6,7 +6,8 @@ import kotlin.math.abs
  * 跟著長輩移動（底盤會轉、會前進時才用）：
  *  - 人偏離畫面中間 → 轉過去，讓人回到中間（死區內不動，避免一直抖）
  *  - 人看起來太小（離太遠）→ 慢慢往前一小段；有點近就不前進；太近（約 1 公尺內）→ 慢慢往後退一小段
- *  - 人不見了 → 朝最後看到的那一側轉一點找人，找幾次就停
+ *  - 人不見了 → 朝最後看到的那一側轉一點找人，每轉一下停 2 秒看清楚，最多轉一圈就停在原地等
+ *    （要連續看到人 1 秒以上才算找到、次數才歸零；轉頭時一閃而過的誤判不算，避免一直轉）
  * 只回傳「要做什麼」，真正動底盤由呼叫端做；每個動作之間至少隔 minGapMs，不會連續狂動。
  * 方向用畫面座標（0 左、1 右）；前鏡頭左右相反、底盤左右對調，由呼叫端換算。
  */
@@ -24,7 +25,10 @@ data class FollowConfig(
     val turnGapMs: Long = 1500,           // 轉向：上一個動作之後至少隔 1.5 秒
     val minGapMs: Long = 4000,            // 前進／後退：跟上一次前進／後退至少隔 4 秒
     val lostAfterMs: Long = 3000,         // 人不見 3 秒才開始找
-    val searchTurnMs: Int = 800, val maxSearch: Int = 3,
+    val searchTurnMs: Int = 800,          // 找人每次轉 0.8 秒（約 72°）
+    val maxSearch: Int = 5,               // 最多 5 次（約一圈），轉完就停在原地等
+    val searchPauseMs: Long = 2000,       // 每轉一下，停 2 秒看清楚再轉下一下
+    val stableSeeMs: Long = 1000,         // 連續看到人 1 秒以上才算「找到了」（找人次數歸零）
 )
 
 sealed class FollowMove {
@@ -39,6 +43,7 @@ class FollowPlanner(var cfg: FollowConfig = FollowConfig()) {
     private var lastLinearAt = 0L    // 前進或後退
     private var lastSeenAt = 0L
     private var lastSide = 'L'
+    private var seeingSince: Long? = null  // 這次連續看到人從什麼時候開始
     /** 找人第幾次（0＝沒在找；看到人就歸零），給辨識紀錄看。 */
     var searches = 0; private set
 
@@ -49,9 +54,11 @@ class FollowPlanner(var cfg: FollowConfig = FollowConfig()) {
      */
     fun update(px: Double?, torso: Double?, lying: Boolean, now: Long): FollowMove? {
         if (px != null) {
-            lastSeenAt = now; searches = 0
+            if (seeingSince == null) seeingSince = now
+            if (now - seeingSince!! >= cfg.stableSeeMs) searches = 0 // 穩定看到才算找到
+            lastSeenAt = now
             lastSide = if (px < 0.5) 'L' else 'R'
-        }
+        } else seeingSince = null
         if (now - lastMoveAt < cfg.turnGapMs) return null
         val linearOk = now - lastLinearAt >= cfg.minGapMs
         val move = when {
@@ -62,7 +69,8 @@ class FollowPlanner(var cfg: FollowConfig = FollowConfig()) {
             }
             linearOk && px != null && torso != null && !lying && torso < cfg.farTorso -> FollowMove.Forward(cfg.approachMs)
             linearOk && cfg.backEnabled && px != null && torso != null && !lying && torso > cfg.backTorso -> FollowMove.Backward(cfg.backMs)
-            px == null && lastSeenAt > 0 && now - lastSeenAt >= cfg.lostAfterMs && searches < cfg.maxSearch -> {
+            px == null && lastSeenAt > 0 && now - lastSeenAt >= cfg.lostAfterMs && searches < cfg.maxSearch &&
+                (searches == 0 || now - lastMoveAt >= cfg.searchTurnMs + cfg.searchPauseMs) -> {
                 searches++; FollowMove.Turn(lastSide, cfg.searchTurnMs)
             }
             else -> null

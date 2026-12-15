@@ -225,6 +225,7 @@ class CareController(
         decisionMs = when (move) { is FollowMove.Turn -> move.ms; is FollowMove.Forward -> move.ms; is FollowMove.Backward -> move.ms }
         if (moving) { decisionSkip = "busy"; return }
         moving = true
+        cameraMoving(decisionMs ?: 0)
         scope.launch {
             try {
                 android.util.Log.i(TAG, "跟隨動作：$move")
@@ -238,6 +239,9 @@ class CareController(
             } finally { moving = false }
         }
     }
+
+    /** 底盤要動 ms 毫秒：動的時候和停下後 2 秒，跌倒偵測不算「往下掉／消失」（畫面會晃、人會被轉出畫面）。 */
+    fun cameraMoving(ms: Int) { detector.cameraMoving(now() + ms + 2000) }
 
     // ---------------------------------------------------------------- 辨識紀錄（除錯用）
     /** MainActivity 依設定頁開關給；null＝不記。 */

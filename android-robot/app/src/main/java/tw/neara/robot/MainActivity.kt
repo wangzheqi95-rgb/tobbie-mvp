@@ -163,10 +163,10 @@ class MainActivity : AppCompatActivity(), CareUi {
         btnPause.setOnClickListener { setChassisPaused(!prefs.chassisPaused) }
         // 方向測試（後面要淨空）：日誌會記下送出的是前進還是後退，對照 S6 實際往哪走
         findViewById<Button>(R.id.btnTestFwd).setOnClickListener {
-            log("測試：送出「前進 1 秒」"); lifecycleScope.launch { runCatching { care.chassis.forward(1000) }.onFailure { log("前進失敗：${it.message}") } }
+            log("測試：送出「前進 1 秒」"); care.cameraMoving(1000); lifecycleScope.launch { runCatching { care.chassis.forward(1000) }.onFailure { log("前進失敗：${it.message}") } }
         }
         findViewById<Button>(R.id.btnTestBack).setOnClickListener {
-            log("測試：送出「後退 1 秒」"); lifecycleScope.launch { runCatching { care.chassis.backward(1000) }.onFailure { log("後退失敗：${it.message}") } }
+            log("測試：送出「後退 1 秒」"); care.cameraMoving(1000); lifecycleScope.launch { runCatching { care.chassis.backward(1000) }.onFailure { log("後退失敗：${it.message}") } }
         }
 
         // 視訊來電：推播（FCM）或心跳都會送到這裡
