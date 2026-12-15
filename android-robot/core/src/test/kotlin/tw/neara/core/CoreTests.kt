@@ -512,6 +512,15 @@ private fun s6SessionTests() {
     check("遙控：S6 自己離開遙控時重新進入再試", log.count { it == "app_rc_start" } == 3 && log.last() == "app_rc_move")
     s6.pause()
     check("遙控：暫停前先離開遙控", log.takeLast(2) == listOf("app_rc_end", "app_pause"))
+
+    // 連續送指令：2 秒的動作每 0.4 秒送一次（共 5 次），每次持續 0.6 秒、最後一次補剩下的
+    val params = mutableListOf<String>(); var slept = 0L
+    val s = RoborockS6({ m, p -> if (m == "app_rc_move") params += p; "{}" }, { 0L }, { slept += it })
+    s.remoteMove(0.0, 0.15, 2000)
+    val holds = params.map { Regex("\"duration\":(\\d+)").find(it)!!.groupValues[1].toInt() }
+    check("遙控：2 秒前進分 5 次連續送", holds == listOf(600, 600, 600, 600, 400), holds.toString())
+    check("遙控：總共等的時間＝動作時間＋進入 0.3 秒＋收尾 0.2 秒", slept == 2000L + 300 + 200, "$slept")
+    check("遙控：每次 seqnum 遞增", params.map { Regex("\"seqnum\":(\\d+)").find(it)!!.groupValues[1].toInt() } == listOf(1, 2, 3, 4, 5))
 }
 
 // ---- 事件存檔時，鏡頭還在加骨架（不同執行緒）：不可以閃退

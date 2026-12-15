@@ -172,7 +172,11 @@ class MiioClient(
  * 石頭 S6 的指令集（對照 python-miio RoborockVacuum）。
  * 安全限制：遙控速度上限 0.15 m/s、單次動作最長 3 秒，避免撞到倒地的長者。
  */
-class RoborockS6(private val send: (String, String) -> String, private val clock: () -> Long = System::currentTimeMillis) {
+class RoborockS6(
+    private val send: (String, String) -> String,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val sleep: (Long) -> Unit = { Thread.sleep(it) },
+) {
     constructor(client: MiioClient) : this({ m, p -> client.send(m, p) })
 
     private var seq = 0
@@ -190,24 +194,33 @@ class RoborockS6(private val send: (String, String) -> String, private val clock
 
     /**
      * 遙控一個動作：rotationDegPerSec 正值左轉、負值右轉；velocity 正值前進。
+     * 像米家 App 的搖桿一直推著一樣：整段時間每 STREAM_EVERY_MS 送一次短指令（每次持續 STREAM_HOLD_MS，前後重疊），
+     * S6 才會平順地走。只送一個長指令的話，S6 走一小段就停，看起來一下一下凸著走、距離也不準。
      * 遙控模式開著就直接動，沒開才先進入（S6 只報一次「開始遙控」）；閒置一陣子由 endRcIfIdle 關掉。
      */
     @Synchronized
     fun remoteMove(rotationDegPerSec: Double, velocity: Double, durationMs: Int) {
         val v = velocity.coerceIn(-MAX_VELOCITY, MAX_VELOCITY)
-        val ms = durationMs.coerceIn(100, MAX_DURATION_MS)
+        val total = durationMs.coerceIn(100, MAX_DURATION_MS)
         val omega = Math.round(Math.toRadians(rotationDegPerSec.coerceIn(-180.0, 180.0)) * 10) / 10.0
-        val move = { seq += 1; send("app_rc_move", """[{"omega":$omega,"velocity":$v,"duration":$ms,"seqnum":$seq}]""") }
+        fun move(ms: Int) { seq += 1; send("app_rc_move", """[{"omega":$omega,"velocity":$v,"duration":$ms,"seqnum":$seq}]""") }
         if (!rcOpen) startRc()
-        try {
-            move()
-        } catch (e: MiioException) {
-            // S6 可能自己離開了遙控模式（例如被米家 App 或按鍵打斷）：重新進入再試一次
-            rcOpen = false
-            startRc()
-            move()
+        var done = 0
+        while (done < total) {
+            val hold = minOf(STREAM_HOLD_MS, total - done)
+            try {
+                move(hold)
+            } catch (e: MiioException) {
+                // S6 可能自己離開了遙控模式（例如被米家 App 或按鍵打斷）：重新進入再試一次
+                rcOpen = false
+                startRc()
+                move(hold)
+            }
+            val step = minOf(STREAM_EVERY_MS, total - done)
+            sleep(step.toLong())
+            done += step
         }
-        Thread.sleep(ms + 200L)
+        sleep(200L)
         lastRcAt = clock()
     }
 
@@ -215,7 +228,7 @@ class RoborockS6(private val send: (String, String) -> String, private val clock
         send("app_rc_start", "[]")
         seq = 0
         rcOpen = true
-        Thread.sleep(300)
+        sleep(300)
     }
 
     /** 最後一個動作之後閒置超過 idleMs 就離開遙控模式（S6 再報一次「結束」）。回傳有沒有關。 */
@@ -236,6 +249,9 @@ class RoborockS6(private val send: (String, String) -> String, private val clock
     companion object {
         const val MAX_VELOCITY = 0.15
         const val MAX_DURATION_MS = 3000
+        /** 連續送指令：每 0.4 秒送一次、每次持續 0.6 秒（前後重疊 0.2 秒，中間不會停）。實測後可再調。 */
+        const val STREAM_EVERY_MS = 400
+        const val STREAM_HOLD_MS = 600
         const val TURN_DEG_PER_SEC = 90.0
         /** 後退用慢速（後面沒有避障）。 */
         const val BACK_VELOCITY = 0.1
