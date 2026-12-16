@@ -50,7 +50,7 @@ class FaceRecognizer(ctx: Context, private val prefs: Prefs) {
         return r.faceLandmarks().mapNotNull { lm ->
             val pts = lm.map { Point3(it.x().toDouble(), it.y().toDouble(), it.z().toDouble()) }
             val w = (pts[263].x - pts[33].x) * aspect
-            if (w < 0.04) null else Triple(matcher.match(FaceSignature.of(pts, aspect)), lm[1].x(), lm[1].y())
+            if (w < 0.04) null else FaceSignature.of(pts, aspect)?.let { Triple(matcher.match(it), lm[1].x(), lm[1].y()) }
         }
     }
 
