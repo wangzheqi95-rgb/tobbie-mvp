@@ -231,7 +231,8 @@ async function resolveCall(call, { contacts, text, weather }) {
       // 家人有裝家屬 App：打視訊（不用電話卡）；沒有的話才用這支手機的電話卡撥號
       if (c.hasApp) return { reply: `要打視訊給${c.name}嗎？`, action: { type: "video", name: c.name, to: c.uid } };
       if (!c.phone) return { reply: `${c.name}還沒有裝家屬 App，也沒有填電話，我沒辦法打給他。` };
-      return { reply: `要打電話給${c.name}嗎？`, action: { type: "call", name: c.name, phone: c.phone } };
+      // to／app：機器人沒辦法打電話（沒有 SIM 卡）時，可以改問要不要打視訊
+      return { reply: `要打電話給${c.name}嗎？`, action: { type: "call", name: c.name, phone: c.phone, to: c.uid, app: !!c.hasApp } };
     }
     case "send_line": {
       const c = findContact(contacts, a.who);

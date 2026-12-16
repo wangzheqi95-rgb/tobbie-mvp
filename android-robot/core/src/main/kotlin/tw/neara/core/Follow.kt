@@ -25,9 +25,10 @@ data class FollowConfig(
     val turnGapMs: Long = 1500,           // 轉向：上一個動作之後至少隔 1.5 秒
     val minGapMs: Long = 4000,            // 前進／後退：跟上一次前進／後退至少隔 4 秒
     val lostAfterMs: Long = 3000,         // 人不見 3 秒才開始找
-    val searchTurnMs: Int = 800,          // 找人每次轉 0.8 秒（約 72°）
-    val maxSearch: Int = 5,               // 最多 5 次（約一圈），轉完就停在原地等
-    val searchPauseMs: Long = 2000,       // 每轉一下，停 2 秒看清楚再轉下一下
+    val searchTurnMs: Int = 500,          // 找人每次轉 0.5 秒（約 45°）：轉小一點比較不會轉過頭
+    val maxSearch: Int = 8,               // 最多 8 次（約一圈），轉完就停在原地等
+    val searchPauseMs: Long = 1200,       // 每轉一下，停 1.2 秒看清楚再轉下一下
+    val candidateWaitMs: Long = 6000,     // 看到像人的骨架（還沒確認）就先停下等確認，最多 6 秒
     val stableSeeMs: Long = 1000,         // 連續看到人 1 秒以上才算「找到了」（找人次數歸零）
 )
 
@@ -46,13 +47,19 @@ class FollowPlanner(var cfg: FollowConfig = FollowConfig()) {
     private var seeingSince: Long? = null  // 這次連續看到人從什麼時候開始
     /** 找人第幾次（0＝沒在找；看到人就歸零），給辨識紀錄看。 */
     var searches = 0; private set
+    private var candidateSince: Long? = null // 看到像人的骨架（還沒確認是人）從什麼時候開始
+    /** 現在是不是因為看到像人的骨架而停下來等確認（給辨識紀錄看）。 */
+    var waitingCandidate = false; private set
 
     /**
      * @param px 人的水平位置（0–1），看不到人傳 null
      * @param torso 軀幹長度佔畫面高度的比例（判斷遠近），看不到傳 null
      * @param lying 人躺著時不靠近（跌倒流程另外處理）
+     * @param candidate 畫面裡有像人的骨架、但還沒確認是人：找人時先停下來等確認（最多 candidateWaitMs），不繼續轉
      */
-    fun update(px: Double?, torso: Double?, lying: Boolean, now: Long): FollowMove? {
+    fun update(px: Double?, torso: Double?, lying: Boolean, now: Long, candidate: Boolean = false): FollowMove? {
+        if (px == null && candidate) { if (candidateSince == null) candidateSince = now } else candidateSince = null
+        waitingCandidate = candidateSince?.let { now - it < cfg.candidateWaitMs } == true
         if (px != null) {
             if (seeingSince == null) seeingSince = now
             if (now - seeingSince!! >= cfg.stableSeeMs) searches = 0 // 穩定看到才算找到
@@ -69,7 +76,7 @@ class FollowPlanner(var cfg: FollowConfig = FollowConfig()) {
             }
             linearOk && px != null && torso != null && !lying && torso < cfg.farTorso -> FollowMove.Forward(cfg.approachMs)
             linearOk && cfg.backEnabled && px != null && torso != null && !lying && torso > cfg.backTorso -> FollowMove.Backward(cfg.backMs)
-            px == null && lastSeenAt > 0 && now - lastSeenAt >= cfg.lostAfterMs && searches < cfg.maxSearch &&
+            px == null && !waitingCandidate && lastSeenAt > 0 && now - lastSeenAt >= cfg.lostAfterMs && searches < cfg.maxSearch &&
                 (searches == 0 || now - lastMoveAt >= cfg.searchTurnMs + cfg.searchPauseMs) -> {
                 searches++; FollowMove.Turn(lastSide, cfg.searchTurnMs)
             }

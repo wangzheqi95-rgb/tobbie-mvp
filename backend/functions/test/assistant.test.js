@@ -90,7 +90,7 @@ test("打電話：找到家人就問要不要打；沒有電話、找不到都�
   fakeGemini(f, [["女兒", { name: "call_family", args: { who: "女兒" } }], ["孫子", { name: "call_family", args: { who: "孫子" } }]]);
   const r = await H.route(d, req("POST", "/api/device/chat", { history: [{ role: "user", text: "打給女兒" }] }, auth));
   assert.equal(r.reply, "要打電話給小美嗎？");
-  assert.deepEqual(r.action, { type: "call", name: "小美", phone: "0922333444" });
+  assert.deepEqual(r.action, { type: "call", name: "小美", phone: "0922333444", to: "mei", app: false });
   const r2 = await H.route(d, req("POST", "/api/device/chat", { history: [{ role: "user", text: "打給孫子" }] }, auth));
   assert.match(r2.reply, /找不到孫子/);
   assert.equal(r2.action, undefined);
@@ -359,7 +359,7 @@ test("即時語音的功能：打電話、傳 LINE 要長輩說好才執行；�
   assert.ok(!a.action, "還沒確認不能打");
   assert.match(a.result, /要打電話給小美嗎/);
   const b = await tool("call_family", { who: "女兒", confirmed: true });
-  assert.deepEqual(b.action, { type: "call", name: "小美", phone: "0922333444" });
+  assert.deepEqual(b.action, { type: "call", name: "小美", phone: "0922333444", to: "mei", app: false });
   const c = await tool("send_line", { who: "兒子", message: "我晚點吃飯", confirmed: true });
   assert.equal(c.action.type, "line");
   assert.equal(c.action.text, "我晚點吃飯");

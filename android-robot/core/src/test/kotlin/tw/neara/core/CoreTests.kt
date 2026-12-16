@@ -157,26 +157,32 @@ private fun followTests() {
         f.update(0.8, 0.2, false, 100_000) // 最後看到在右邊（同時轉了一次）
         var turns = 0
         for (t in 105_000L..160_000L step 1000) { val m = f.update(null, null, false, t); if (m is FollowMove.Turn) { turns++; check("找人往最後看到的一側轉", m.side == 'R') } }
-        check("人不見了最多找 5 次（約一圈）就停", turns == 5, "$turns")
+        check("人不見了最多找 8 次（每次約 45 度，約一圈）就停", turns == 8, "$turns")
     }
     run {
         val f = FollowPlanner()
         f.update(0.5, 0.25, false, 100_000)
         val first = f.update(null, null, false, 103_500)
         check("找人：第一下馬上轉", first is FollowMove.Turn)
-        check("找人：轉完要停 2 秒才轉下一下", f.update(null, null, false, 105_000) == null && f.update(null, null, false, 106_400) is FollowMove.Turn)
+        check("找人：轉 0.5 秒＋停 1.2 秒才轉下一下", f.update(null, null, false, 104_900) == null && f.update(null, null, false, 105_300) is FollowMove.Turn)
         // 轉完一圈後，轉頭時一閃而過的誤判（0.3 秒）不會讓它重新找
-        var t = 106_400L
-        while (f.searches < 5) { t += 3000; f.update(null, null, false, t) }
+        var t = 105_300L
+        while (f.searches < 8) { t += 3000; f.update(null, null, false, t) }
         f.update(0.5, 0.25, false, t + 100); f.update(0.5, 0.25, false, t + 400)
         var again = 0
         for (tt in (t + 500)..(t + 30_000) step 500) if (f.update(null, null, false, tt) is FollowMove.Turn) again++
         check("找人：一閃而過的誤判不會重新開始轉", again == 0, "$again")
         // 穩定看到 1 秒以上才算找到，之後再不見才會重新找
         val g = FollowPlanner(); g.update(0.5, 0.25, false, 200_000)
-        var u = 200_000L; while (g.searches < 5) { u += 3000; g.update(null, null, false, u) }
+        var u = 200_000L; while (g.searches < 8) { u += 3000; g.update(null, null, false, u) }
         for (k in 0..12) g.update(0.5, 0.25, false, u + 100 + k * 100L)
         check("找人：穩定看到 1 秒以上次數歸零", g.searches == 0, "${g.searches}")
+        // 找人時看到像人的骨架（還沒確認）：先停下等，最多 6 秒，之後才繼續找
+        val h = FollowPlanner(); h.update(0.5, 0.25, false, 300_000)
+        check("找人：還沒看到骨架照常轉", h.update(null, null, false, 303_500) is FollowMove.Turn)
+        val waits = (306_000L..311_000L step 500).map { h.update(null, null, false, it, candidate = true) }
+        check("找人：看到像人的骨架就停下等確認", waits.all { it == null } && h.waitingCandidate)
+        check("找人：等滿 6 秒還確認不了才繼續找", h.update(null, null, false, 312_500, candidate = true) is FollowMove.Turn)
     }
 }
 
@@ -646,6 +652,13 @@ private fun s6SessionTests() {
     check("遙控：總共等的時間＝動作時間＋進入 0.3 秒＋收尾 0.2 秒", slept == 2000L + 300 + 200, "$slept")
     check("遙控：每次 seqnum 遞增", params.map { Regex("\"seqnum\":(\\d+)").find(it)!!.groupValues[1].toInt() } == listOf(1, 2, 3, 4, 5))
 
+    // 中斷：連續送到一半有人要它停（例如要開口問問題），下一段就不送了
+    val ap = mutableListOf<String>(); lateinit var ab: RoborockS6
+    ab = RoborockS6({ m, p -> if (m == "app_rc_move") ap += p; "{}" }, { 0L }, { ms -> if (ms == 400L && ap.size == 2) ab.requestAbort() })
+    ab.remoteMove(0.0, 0.15, 3000)
+    check("中斷：3 秒的動作送 2 段就停", ap.size == 2, "${ap.size}")
+    ab.stopRc()
+    check("中斷：停＝送 0 速度再離開遙控，之後可以再動", ap.size == 3 && ap.last().contains("\"velocity\":0.0") && run { ab.remoteMove(0.0, 0.1, 400); ap.size == 4 }, "${ap.size}")
     // 邊轉邊看：每段只送一個指令就回來（不等），停＝很短的 0 速度
     val dp = mutableListOf<String>(); var dslept = 0L
     val ds = RoborockS6({ m, p -> if (m == "app_rc_move") dp += p; "{}" }, { 0L }, { dslept += it })

@@ -61,6 +61,8 @@ interface CareUi {
     fun log(text: String)
     /** 用這支手機的 SIM 卡撥電話（開擴音）；回傳是否成功撥出。 */
     fun placeCall(name: String, phone: String): Boolean
+    /** 這支手機現在能不能打一般電話（有 SIM 卡、而且有連上電信網路）。 */
+    fun canPhoneCall(): Boolean = true
     /** 打視訊給有裝家屬 App 的家人（不用電話卡）。to＝家人的帳號 ID。 */
     fun videoCallFamily(name: String, to: String) {}
     /** 後端告訴我們有沒有家人綁定（沒有的話畫面顯示配對碼）。 */
@@ -102,6 +104,7 @@ class CareController(
     private val follower = FollowPlanner()   // 看不到人時「找人」（每次轉一點，最多一圈）
     private val servo = FollowServo()        // 看得到人時「邊轉邊看」
     @Volatile private var driving = false    // 邊轉邊看正在動
+    @Volatile private var searchTurning = false // 找人的轉動正在進行（看到人可以中斷）
     private var lastDriveAt = 0L
     private val motion = MotionVerifier()     // 遠處的人用「會動」確認是人
     private var motionLogged = false
@@ -141,7 +144,15 @@ class CareController(
     private val name get() = prefs.elderName.ifBlank { "您" }
     private fun now() = System.currentTimeMillis()
 
-    private fun setState(s: CareState) { state = s; ui.state(s) }
+    private fun setState(s: CareState) {
+        val before = state
+        state = s; ui.state(s)
+        // 要開口問問題、聽長輩說話：馬上中斷正在做的動作，S6 停下並離開遙控（S6 會在開口前報一次「遙控結束」），問完才恢復跟隨
+        if (s in setOf(CareState.CHAT, CareState.CONFIRM) && before != s && chassis !is NoChassis) {
+            servo.reset(); driving = false; searchTurning = false
+            scope.launch { runCatching { chassis.halt() } }
+        }
+    }
 
     fun start() {
         detector.cfg = DetectorConfig(confirmSec = prefs.confirmSec.toDouble(), requireFastFall = prefs.requireFastFall)
@@ -210,7 +221,9 @@ class CareController(
         // 跟隨只跟「已確認是人」的對象（看得很清楚、比例像人、分割模型也確認過），避免對著東西轉
         val target = if (detector.confirmed) followTarget(poses) else null
         decision = ""; decisionMs = null; decisionSkip = ""
-        follow(target, aspect, t)
+        // 畫面裡有像人的骨架（還沒確認是人）：找人時先停下等確認，不繼續轉
+        val candidate = target == null && poses.any { p -> measure(p, aspect, detector.cfg.minVisibility) != null && PersonCheck.plausible(p, aspect, detector.cfg.minVisibility) }
+        follow(target, aspect, t, candidate)
         vision?.let { logVision(it, poses, aspect, t, target != null) }
         if (waitUpright && t > waitUprightUntil) waitUpright = false
         val armed = state in setOf(CareState.MONITOR, CareState.SUSPECT, CareState.CHAT) && t > cooldownUntil && !waitUpright
@@ -227,7 +240,7 @@ class CareController(
     }
 
     /** 平常（監測、冷卻、聊天）跟著長輩轉向、靠近；跌倒詢問與警報時不動，交給跌倒流程。 */
-    private fun follow(person: Pose?, aspect: Double, t: Long) {
+    private fun follow(person: Pose?, aspect: Double, t: Long, candidate: Boolean = false) {
         if (!prefs.follow || chassis is NoChassis || inCall || prefs.chassisPaused) return
         val far = prefs.followTorsoPct.coerceIn(5, 60) / 100.0
         val back = prefs.followBackUp
@@ -247,7 +260,9 @@ class CareController(
             return
         }
         if (driving) { servoStep(Drive.STOP, t); servo.reset() } // 轉到一半人不見了：馬上停
-        val move = follower.update(null, null, lying, t) ?: return // 看不到人：照舊「找人」
+        // 找人轉到一半看到像人的骨架：馬上停，不把這一下轉完
+        if (candidate && searchTurning) { searchTurning = false; scope.launch { runCatching { chassis.halt() } }; ui.log("找人：看到像人的骨架，先停下確認") }
+        val move = follower.update(null, null, lying, t, candidate) ?: return // 看不到人：照舊「找人」
         decision = when (move) { is FollowMove.Turn -> "TURN_${move.side}"; is FollowMove.Forward -> "FWD"; is FollowMove.Backward -> "BACK" }
         decisionMs = when (move) { is FollowMove.Turn -> move.ms; is FollowMove.Forward -> move.ms; is FollowMove.Backward -> move.ms }
         if (moving) { decisionSkip = "busy"; return }
@@ -257,13 +272,13 @@ class CareController(
             try {
                 android.util.Log.i(TAG, "跟隨動作：$move")
                 when (move) {
-                    is FollowMove.Turn -> dirFor(if (move.side == 'L') 0.0 else 1.0)?.let { chassis.turn(it, move.ms) }
+                    is FollowMove.Turn -> dirFor(if (move.side == 'L') 0.0 else 1.0)?.let { searchTurning = true; chassis.turn(it, move.ms) }
                     is FollowMove.Forward -> chassis.forward(move.ms)
                     is FollowMove.Backward -> chassis.backward(move.ms)
                 }
             } catch (e: Exception) {
                 ui.log("跟隨移動失敗：${e.message}")
-            } finally { moving = false }
+            } finally { moving = false; searchTurning = false }
         }
     }
 
@@ -630,6 +645,17 @@ class CareController(
                                     return LiveAlertEnd.CALL
                                 }
                                 is LiveOut.Call -> {
+                                    if (!ui.canPhoneCall()) {
+                                        if (out.to.isNotBlank()) {
+                                            ev.reply.complete("這支手機沒辦法打電話，改用視訊打給${out.name}。請告訴長輩：「沒辦法打電話，我改用視訊打給${out.name}。」"); delay(3000)
+                                            inc.say("系統", "長輩要打給 ${out.name}，沒辦法打電話，改打視訊", now())
+                                            live.close(); alertLive = null
+                                            ui.videoCallFamily(out.name, out.to)
+                                            return LiveAlertEnd.CALL
+                                        }
+                                        ev.reply.complete("這支手機沒辦法打電話，${out.name}也還沒裝家屬 App。請告訴長輩：家人已經收到通知了。")
+                                        continue
+                                    }
                                     ev.reply.complete("好，正在幫你撥給${out.name}。"); delay(2500)
                                     live.close(); alertLive = null
                                     val ok = ui.placeCall(out.name, out.phone)
@@ -860,6 +886,20 @@ class CareController(
         fall(detector.lastPx, if (word == "救護車") FallReason.AMBULANCE else FallReason.CHAT)
     }
 
+    /**
+     * 沒辦法打一般電話（沒有 SIM 卡或沒開通）：家人有裝家屬 App 就問要不要改用視訊，沒有就老實說。
+     * 回傳要說的話（null＝已經處理，不用再說）。
+     */
+    private suspend fun offerVideoInstead(who: String, to: String): String? {
+        ui.log("想打電話給 $who，但這支手機沒辦法打電話")
+        if (to.isBlank()) return "這支手機現在沒辦法打電話，${who}也還沒裝家屬 App，沒辦法打視訊。請家人幫忙看看喔。"
+        if (askYesNo("這支手機現在沒辦法打電話，要不要改用視訊打給${who}？") != YesNo.YES) return "好，那先不打了。"
+        ui.log("長輩要打視訊給 $who（改用視訊）")
+        if (state == CareState.CHAT) endChat()
+        ui.videoCallFamily(who, to)
+        return null
+    }
+
     /** 警報中：離線聆聽在機器人說話時也不讓出麥克風（才聽得到「救護車」）。 */
     val alerting: Boolean get() = state == CareState.ALERT
 
@@ -904,6 +944,7 @@ class CareController(
         when (a.optString("type")) {
             "call" -> {
                 val who = a.optString("name"); val phone = a.optString("phone")
+                if (!ui.canPhoneCall()) return offerVideoInstead(who, a.optString("to"))
                 if (askYesNo(reply) != YesNo.YES) return say("好，那先不打了。")
                 ui.log("長輩要打電話給 $who")
                 endChat()
@@ -1034,6 +1075,15 @@ class CareController(
                                 return true
                             }
                             is LiveOut.Call -> {
+                                if (!ui.canPhoneCall()) {
+                                    // 沒有電話卡：關掉即時語音，改問要不要打視訊
+                                    ev.reply.complete("這支手機現在沒辦法打電話，機器人會接著問長輩要不要改用視訊。請只說「我問一下喔」。")
+                                    delay(2000)
+                                    live.close(); liveActive = false
+                                    endChat()
+                                    offerVideoInstead(out.name, out.to)?.let { say(it) }
+                                    return true
+                                }
                                 ev.reply.complete("好，正在幫你撥給${out.name}。")
                                 delay(2500) // 讓 AI 說完「正在撥」
                                 live.close(); liveActive = false
@@ -1149,7 +1199,7 @@ class CareController(
         data class Say(val result: String) : LiveOut()
         data class End(val result: String) : LiveOut()
         data class Emergency(val what: String) : LiveOut()
-        data class Call(val name: String, val phone: String) : LiveOut()
+        data class Call(val name: String, val phone: String, val to: String = "") : LiveOut()
         data class Video(val name: String, val to: String) : LiveOut()
     }
 
@@ -1161,7 +1211,7 @@ class CareController(
         val result = r.optString("result")
         val a = r.optJSONObject("action") ?: return LiveOut.Say(result)
         return when (a.optString("type")) {
-            "call" -> LiveOut.Call(a.optString("name"), a.optString("phone"))
+            "call" -> LiveOut.Call(a.optString("name"), a.optString("phone"), if (a.optBoolean("app")) a.optString("to") else "")
             "video" -> LiveOut.Video(a.optString("name"), a.optString("to"))
             "line" -> {
                 val who = a.optString("name")

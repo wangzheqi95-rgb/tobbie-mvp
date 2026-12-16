@@ -612,13 +612,18 @@ class MainActivity : AppCompatActivity(), CareUi {
         runOnUiThread { infoView.text = text }
     }
 
+    /** 有 SIM 卡、而且連上電信網路（有電信業者代碼）才算能打電話；插了卡但沒開通、沒訊號都不算。 */
+    override fun canPhoneCall(): Boolean = runCatching {
+        val tm = getSystemService(android.telephony.TelephonyManager::class.java)
+        tm.simState == android.telephony.TelephonyManager.SIM_STATE_READY && !tm.networkOperator.isNullOrBlank()
+    }.getOrDefault(false)
+
     override fun placeCall(name: String, phone: String): Boolean {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) return false
         // 沒插 SIM 卡（或還沒開通）就不撥一般電話：不然會解除螢幕固定、跳出撥號畫面又馬上失敗。家人仍會收到推播與 LINE。
         // 緊急電話（119／112／110）沒有 SIM 卡也能撥，照撥。
         val emergency = phone in setOf("119", "112", "110")
-        val sim = runCatching { getSystemService(android.telephony.TelephonyManager::class.java).simState }.getOrNull()
-        if (!emergency && sim != android.telephony.TelephonyManager.SIM_STATE_READY) return false
+        if (!emergency && !canPhoneCall()) return false // 沒卡、沒開通、沒訊號：不撥（不然會跳出撥號畫面又馬上失敗）
         return runCatching {
             // 螢幕固定模式下系統可能擋住通話畫面，撥號前先解除固定（回到 App 時 onResume 會再固定）
             if (prefs.kioskLock) runCatching { stopLockTask() }

@@ -35,6 +35,8 @@ interface Chassis {
     suspend fun alarm(dir: Char?, turnMs: Int) {}
     suspend fun normal() {}
     suspend fun turn(dir: Char, ms: Int)
+    /** 馬上停下、離開遙控（要開口問問題、找人時看到人）。正在做的動作會被中斷。預設不做事。 */
+    suspend fun halt() {}
     /**
      * 邊轉邊看的一小段（約 0.6 秒）：rotDegPerSec 正＝機器人往左轉、負＝往右；velocity 公尺／秒，正＝前進。
      * 兩個都是 0＝停。預設（不支援連續控制的底盤）用短短的轉向／前進代替。
@@ -101,11 +103,12 @@ class S6Chassis(ip: String, tokenHex: String) : Chassis {
     }
     override suspend fun forward(ms: Int) { io { s6.remoteMove(0.0, RoborockS6.MAX_VELOCITY, ms) } } // 0.15 m/s
     override suspend fun drive(rotDegPerSec: Double, velocity: Double) { io { s6.driveStep(rotDegPerSec, velocity) } }
+    override suspend fun halt() { s6.requestAbort(); io { s6.stopRc() } }
     override suspend fun backward(ms: Int) { io { s6.remoteMove(0.0, -RoborockS6.BACK_VELOCITY, ms) } } // 0.1 m/s
     override suspend fun volume(): Int? = io { s6.soundVolume() }
     override suspend fun setVolume(v: Int) { io { s6.setSoundVolume(v) } }
     override suspend fun endRemote() { io { s6.endRc() } }
-    override suspend fun stop() { io { s6.pause() } }
+    override suspend fun stop() { s6.requestAbort(); io { try { s6.pause() } finally { s6.stopRc() } } }
     override suspend fun dock() { io { s6.dock() } }
     override suspend fun navigate(dir: Char?, turnMs: Int, approachMs: Int) {
         stop()
