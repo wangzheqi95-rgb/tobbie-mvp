@@ -60,11 +60,15 @@ class Voice(private val ctx: Context, private val prefs: Prefs) {
     /** 說完才回來；最多等「4 秒＋每字 0.4 秒」，避免 TTS 沒回報而卡住。 */
     suspend fun speak(text: String) {
         busy(true)
-        try { speakInner(text) } finally { busy(false) }
+        try { speakInner(text) } finally { speakingText = null; busy(false) }
     }
+
+    /** 機器人正在說的話（離線聆聽用來忽略自己說出口的詞）。 */
+    @Volatile var speakingText: String? = null; private set
 
     private suspend fun speakInner(text: String) {
         if (!ready) { delay(300); if (!ready) return }
+        speakingText = text
         tts.setSpeechRate(prefs.speechRate)
         tts.setPitch(prefs.speechPitch)
         val id = UUID.randomUUID().toString()

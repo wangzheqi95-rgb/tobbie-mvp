@@ -72,6 +72,8 @@ class LiveChat(private val ctx: Context, private val info: Cloud.LiveInfo, priva
     private val ready = CompletableDeferred<Boolean>()
     @Volatile private var closed = false
     @Volatile private var micOn = false
+    /** true＝暫時送靜音上去（例如警報聲在響，不要讓 AI 聽到警報聲）。 */
+    @Volatile var muted = false
 
     /** 最新的接續代碼（換連線時用）。 */
     @Volatile var resumeHandle: String? = null; private set
@@ -244,7 +246,7 @@ class LiveChat(private val ctx: Context, private val info: Cloud.LiveInfo, priva
                         secStart = now; secRaw = 0.0; secOut = 0.0; secGain = 0.0; nChunks = 0
                     }
                     // 語音辨識模式沒有回音消除：機器人說話時送靜音，免得 AI 把自己的聲音當成長輩在說話
-                    val silent = mic.recognition && talking
+                    val silent = muted || (mic.recognition && talking)
                     for (i in 0 until ns2) {
                         val v = if (silent) 0 else samples[i].toInt()
                         buf[i * 2] = (v and 0xFF).toByte(); buf[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()

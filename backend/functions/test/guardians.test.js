@@ -291,6 +291,39 @@ test("機器人打視訊給家人：推播到家人手機、家人接聽拿憑�
   await assert.rejects(H.route(d, req("POST", "/api/device/calls/outgoing", { to: "stranger" }, auth)), /不是這台機器人的家人/);
 });
 
+test("警報中的新消息：長輩說沒事、叫救護車 → 通知家人；1 分鐘內不重複；測試事件不通知；即時語音警報模式", async () => {
+  const { f, d, devId, auth } = await setup();
+  const incident = { schema: "neara.incident.v1", id: "NEARA-up-1", deviceId: devId, reason: "BUTTON", start: d.now(), outcome: "ALERTED", dialog: [], pre: [], post: [] };
+  await H.route(d, req("POST", "/api/device/incidents", incident, auth));
+  const n0 = f.sent.push.length;
+  const r = await H.route(d, req("POST", "/api/device/incidents/NEARA-up-1/update", { kind: "ambulance", text: "叫救護車" }, auth));
+  assert.ok(r.notified >= 1);
+  const p = f.sent.push.at(-1);
+  assert.equal(p.msg.level, "critical");
+  assert.match(p.msg.title, /救護車/);
+  assert.match(p.msg.body, /叫救護車/);
+  const again = await H.route(d, req("POST", "/api/device/incidents/NEARA-up-1/update", { kind: "ambulance" }, auth));
+  assert.match(again.skipped, /1 分鐘/);
+  const ok = await H.route(d, req("POST", "/api/device/incidents/NEARA-up-1/update", { kind: "elderOk", text: "我沒事了" }, auth));
+  assert.ok(ok.notified >= 1);
+  assert.equal(f.sent.push.at(-1).msg.level, "info");
+  assert.match(f.sent.push.at(-1).msg.title, /還沒解除/);
+  assert.ok(f.sent.push.length > n0);
+  await assert.rejects(H.route(d, req("POST", "/api/device/incidents/NEARA-up-1/update", { kind: "hack" }, auth)), /kind/);
+  await assert.rejects(H.route(d, req("POST", "/api/device/incidents/NEARA-none-1/update", { kind: "elderOk" }, auth)), /找不到/);
+  await H.route(d, req("POST", "/api/device/incidents", { ...incident, id: "NEARA-up-2", test: true }, auth));
+  const t = await H.route(d, req("POST", "/api/device/incidents/NEARA-up-2/update", { kind: "ambulance" }, auth));
+  assert.match(t.skipped, /測試/);
+
+  const setups = [];
+  d.liveToken = async (s) => { setups.push(s); return "tok"; };
+  await H.route(d, req("POST", "/api/device/live-session", { mode: "alert", reason: "長輩按下「我需要幫忙」" }, auth));
+  const names = setups[0].tools[0].functionDeclarations.map((x) => x.name);
+  assert.deepEqual(names.sort(), ["call_ambulance", "call_family", "elder_says_ok", "report_condition"]);
+  assert.match(setups[0].systemInstruction.parts[0].text, /call_ambulance/);
+  assert.match(setups[0].systemInstruction.parts[0].text, /不會解除|才會關/);
+});
+
 test("活動辨識：心跳帶現在的活動、每小時摘要存成一天一份、關心通知 6 小時內只發一次", async () => {
   const { f, d, devId, auth } = await setup();
   const now = d.now();

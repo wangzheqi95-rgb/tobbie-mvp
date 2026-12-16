@@ -63,6 +63,8 @@ interface CareUi {
     fun micBusy(busy: Boolean) {}
     /** 聽到名字：馬上給一個提示音。 */
     fun wakeHeard() {}
+    /** 要撥 119 前倒數：畫面出現大按鈕「取消」，sec 秒內沒按回傳 true（撥），按了回傳 false。 */
+    suspend fun ambulanceCountdown(sec: Int): Boolean = true
 }
 
 /**
@@ -353,9 +355,9 @@ class CareController(
 
         val dir = dirFor(px)
         var result = Answer.NONE
-        if (reason == FallReason.BUTTON) {
-            // 長輩自己按「我需要幫忙」：不用再問，直接通知家人
-            inc.say(name, "按下「我需要幫忙」", now())
+        if (reason == FallReason.BUTTON || reason == FallReason.AMBULANCE) {
+            // 長輩自己按「我需要幫忙」或喊「救護車」：不用再問，直接通知家人
+            inc.say(name, if (reason == FallReason.BUTTON) "按下「我需要幫忙」" else "喊「救護車」", now())
             result = Answer.HELP
         } else {
             // NAVIGATE：最多 8 秒，失敗也照常往下問
@@ -409,21 +411,195 @@ class CareController(
             cloud.enabled -> "已通知家屬與守護中心"
             else -> "尚未設定雲端後端：只在本機警報"
         })
-        if (state == CareState.ALERT) alarmSound.start()
-        if (!prefs.chassisPaused) scope.launch { runCatching { chassis.alarm(dir, prefs.turnMs) } }
-        val msg = Lines.alarm(name)
-        ui.bubble(msg); inc.say("機器人", msg, now()); voice.speak(msg)
-        if (state != CareState.ALERT) return // 講話途中已經按了「我沒事了」或被解除
-        // 自動撥號：先撥第 1 位，之後由心跳每 10 秒檢查要不要撥下一位
         ackedBy = null
+        ambulanceAsked = false
+        if (!prefs.chassisPaused) scope.launch { runCatching { chassis.alarm(dir, prefs.turnMs) } }
+        if (reason == FallReason.AMBULANCE) scope.launch { ambulance(inc, "喊「救護車」") }
+        // 先響 10 秒引起注意，之後停掉改用語音陪伴（長輩隨時可以說話、插話）
+        alarmBurst()
+        if (state != CareState.ALERT) return
+        // 自動撥號：先撥第 1 位，之後由心跳每 10 秒檢查要不要撥下一位
         callList = if (prefs.autoCall && !inc.test) cloud.callList() else emptyList() // 測試事件不打電話給家人
         callPlan = CallPlan(callList.size)
         callTick(inc)
-        // 警報期間每 5 分鐘安撫一次（家人接手時另外說一次），直到有人解除
+        alertCompanion(inc, reason)
+    }
+
+    /** 警報聲響一陣（預設 10 秒），中途被解除就停。 */
+    private suspend fun alarmBurst(ms: Long = ALARM_BURST_MS) {
+        if (state != CareState.ALERT) return
+        alarmSound.start()
+        val end = now() + ms
+        while (now() < end && state == CareState.ALERT && !inCall) delay(200)
+        alarmSound.stop()
+    }
+
+    /** 警報中陪伴的即時語音（有的話）：家人接手、要說話時用它說，不用 TTS（兩個會搶喇叭）。 */
+    @Volatile private var alertLive: LiveChat? = null
+    /** 這次警報已經在處理撥 119（避免一直重複倒數）。 */
+    @Volatile private var ambulanceAsked = false
+    /** 要撥電話了：請即時語音陪伴先關掉，讓出麥克風和喇叭。 */
+    @Volatile private var handOffForCall = false
+
+    /**
+     * 警報中陪著長輩，直到有人解除：
+     *  - 優先用即時語音（隨時可以插話）：叫救護車、說哪裡痛、打給家人、說沒事都聽得懂
+     *  - 連不上就退回 TTS＋離線聆聽（機器人說話時也聽「救護車」「救命」）
+     *  - 沒人接手時每 2 分鐘再響 10 秒警報；通話中（打給家人、119）先停，掛斷後再繼續陪
+     */
+    private suspend fun alertCompanion(inc: Incident, reason: FallReason) {
+        var lastBurst = now()
+        var spokeFallback = false
+        var liveFailedAt = 0L
         while (state == CareState.ALERT && scope.isActive) {
-            delay(300_000)
-            if (state == CareState.ALERT) voice.speak(ackedBy?.let { "${name}，${it}正在處理，我會一直陪著您。" } ?: "${name}，我還在這裡陪您，家人很快就來了。")
+            if (inCall) { delay(1000); lastBurst = now(); continue }
+            if (now() - liveFailedAt > 120_000) {
+                val r = liveAlert(inc, reason)
+                if (r == LiveAlertEnd.FAILED) liveFailedAt = now()
+                else { if (r == LiveAlertEnd.CALL) delay(3000); lastBurst = now(); continue } // 等通話真的接上（inCall）
+            }
+            if (state != CareState.ALERT) break
+            // 備案：TTS 說一次，之後安靜等（離線聆聽在警報中不讓出麥克風）
+            if (!spokeFallback) {
+                spokeFallback = true
+                val msg = Lines.alarm(name) + "需要叫救護車，就說「救護車」。"
+                ui.bubble(msg); inc.say("機器人", msg, now()); voice.speak(msg)
+            }
+            delay(1000)
+            if (ackedBy == null && now() - lastBurst > ALARM_REPEAT_MS) {
+                alarmBurst(); lastBurst = now()
+                if (state == CareState.ALERT) voice.speak("${name}，我還在這裡陪您，家人很快就來了。")
+            }
         }
+    }
+
+    private enum class LiveAlertEnd { FAILED, CALL, DONE }
+
+    /** 用即時語音陪伴；回傳：連不上（FAILED）、要通話所以先關（CALL）、警報結束（DONE）。 */
+    private suspend fun liveAlert(inc: Incident, reason: FallReason): LiveAlertEnd {
+        val factory = liveFactory ?: return LiveAlertEnd.FAILED
+        if (prefs.chatMode != "live" || !cloud.enabled) return LiveAlertEnd.FAILED
+        val info = cloud.liveSession(name, mode = "alert", reason = reason.label) ?: run { ui.log("警報陪伴：即時語音連不上，改用離線聆聽"); return LiveAlertEnd.FAILED }
+        val ch = Channel<LiveEv>(Channel.UNLIMITED)
+        fun events() = object : LiveChat.Events {
+            override fun onTurn(user: String, reply: String) { ch.trySend(LiveEv.Turn(user, reply)) }
+            override fun onActivity() {}
+            override suspend fun onTool(name: String, args: org.json.JSONObject): String {
+                val d = CompletableDeferred<String>(); ch.trySend(LiveEv.Tool(name, args, d)); return d.await()
+            }
+            override fun onGoAway() { ch.trySend(LiveEv.GoAway(0)) }
+            override fun onClosed(reason: String?) { ch.trySend(LiveEv.Closed(0, reason)) }
+        }
+        var live = factory(info, events())
+        ui.micBusy(true)
+        try {
+            if (!live.connect(5000)) { ui.log("警報陪伴：即時語音連不上，改用離線聆聽"); return LiveAlertEnd.FAILED }
+            alertLive = live
+            ui.log("警報陪伴：即時語音（長輩隨時可以說話）")
+            live.sendText("（系統訊息，不要念出來）現在開始陪伴。請用一兩句話告訴${name}：已經通知家人了，先不要亂動，有什麼狀況都可以跟你說，要叫救護車就說。")
+            var lastBurst = now()
+            while (state == CareState.ALERT) {
+                if (inCall || handOffForCall) { handOffForCall = false; return LiveAlertEnd.CALL }
+                if (ackedBy == null && now() - lastBurst > ALARM_REPEAT_MS) {
+                    live.muted = true; alarmBurst(); live.muted = false; lastBurst = now()
+                    if (state == CareState.ALERT) live.sendText("（系統訊息，不要念出來）用一句話問${name}還好嗎，告訴他家人很快就來。")
+                }
+                val ev = withTimeoutOrNull(300) { ch.receive() } ?: continue
+                when (ev) {
+                    is LiveEv.Turn -> {
+                        if (ev.reply.isNotBlank()) { ui.bubble(ev.reply); inc.say("機器人", ev.reply, now()) }
+                        if (ev.user.isNotBlank()) {
+                            val mark = if (Replies.notChinese(ev.user)) "（聽不清楚，轉成了非中文，不採用）" else ""
+                            inc.say(name, ev.user + mark, now()); ui.log("$name：${ev.user}$mark")
+                        }
+                        scope.launch { cloud.saveIncident(inc, null, false) }
+                    }
+                    is LiveEv.Tool -> {
+                        val said = ev.args.optString("said").ifBlank { ev.args.optString("what") }
+                        when (ev.name) {
+                            "call_ambulance" -> {
+                                ev.reply.complete("正在幫${name}撥 119，3 秒內可以按畫面上的「取消」。請告訴${name}：「正在幫您打 119，救護車會來。」")
+                                scope.launch { ambulance(inc, said.ifBlank { "要叫救護車" }) }
+                            }
+                            "report_condition" -> {
+                                inc.say(name, "狀況：$said", now()); ui.log("長輩的狀況：$said")
+                                scope.launch { cloud.saveIncident(inc, null, false) }
+                                ev.reply.complete("記下來了，家人會看到。")
+                            }
+                            "elder_says_ok" -> {
+                                inc.say(name, "說自己沒事了：$said", now()); ui.log("長輩說沒事了（警報沒有解除）")
+                                scope.launch { cloud.saveIncident(inc, null, false); cloud.incidentUpdate(inc.id, "elderOk", said) }
+                                ev.reply.complete("已經通知家人長輩說沒事了。警報要按畫面上的「我沒事了」或等家人來才會關。")
+                            }
+                            "call_family" -> when (val out = liveToolDo(ev.name, ev.args)) {
+                                is LiveOut.Video -> {
+                                    ev.reply.complete("好，正在打視訊給${out.name}。"); delay(2500)
+                                    inc.say("系統", "長輩要打視訊給 ${out.name}", now())
+                                    live.close(); alertLive = null
+                                    ui.videoCallFamily(out.name, out.to)
+                                    return LiveAlertEnd.CALL
+                                }
+                                is LiveOut.Call -> {
+                                    ev.reply.complete("好，正在幫你撥給${out.name}。"); delay(2500)
+                                    live.close(); alertLive = null
+                                    val ok = ui.placeCall(out.name, out.phone)
+                                    inc.say("系統", if (ok) "長輩要打給 ${out.name}，已撥出" else "長輩要打給 ${out.name}，撥不出去", now())
+                                    return if (ok) LiveAlertEnd.CALL else LiveAlertEnd.FAILED
+                                }
+                                is LiveOut.Say -> ev.reply.complete(out.result)
+                                else -> ev.reply.complete("現在不能這樣做。")
+                            }
+                            else -> ev.reply.complete("這個功能現在不能用。")
+                        }
+                    }
+                    is LiveEv.GoAway -> {
+                        val next = live.resumeHandle?.let { cloud.liveSession(name, it, mode = "alert", reason = reason.label) }
+                        live.close()
+                        if (next == null) { ui.log("警報陪伴：即時語音無法接續"); return LiveAlertEnd.FAILED }
+                        live = factory(next, events())
+                        if (!live.connect(5000)) return LiveAlertEnd.FAILED
+                        alertLive = live
+                    }
+                    is LiveEv.Closed -> { ui.log("警報陪伴：即時語音中斷${ev.reason?.let { "（$it）" } ?: ""}"); return LiveAlertEnd.FAILED }
+                }
+            }
+            return LiveAlertEnd.DONE
+        } finally {
+            alertLive = null
+            live.close()
+            ui.micBusy(false)
+        }
+    }
+
+    /**
+     * 叫救護車：馬上通知家人，畫面倒數 3 秒（有「取消」大按鈕），沒取消就撥 119。
+     * 「真的撥 119」沒打開時照舊是測試模式，不會真的撥。
+     */
+    private suspend fun ambulance(inc: Incident, said: String) {
+        if (ambulanceAsked) return
+        ambulanceAsked = true
+        inc.say("系統", "長輩要叫救護車（$said）", now()); ui.log("長輩要叫救護車：$said")
+        scope.launch { cloud.saveIncident(inc, null, false); cloud.incidentUpdate(inc.id, "ambulance", said) }
+        if (alertLive == null) { ui.bubble("正在幫您打 119"); voice.speak("好，正在幫您打一一九。") }
+        val go = ui.ambulanceCountdown(3)
+        if (!go) {
+            ambulanceAsked = false
+            inc.say("系統", "撥 119 已取消（畫面上按了取消）", now()); ui.log("撥 119 已取消")
+            scope.launch { cloud.saveIncident(inc, null, false) }
+            return
+        }
+        if (alertLive != null) { // 讓出麥克風和喇叭給電話：請陪伴的即時語音先關掉
+            handOffForCall = true
+            val until = now() + 2500
+            while (alertLive != null && now() < until) delay(100)
+        }
+        call119()
+    }
+
+    /** 機器人要說一句話：警報陪伴中交給即時語音說，不然用 TTS。 */
+    private suspend fun sayDuringAlert(line: String) {
+        val l = alertLive
+        if (l != null) l.sendText("（系統訊息，不要念出來）請告訴${name}：「$line」") else voice.speak(line)
     }
 
     /** 警報中：時間到了就撥下一位家人（有人在 App 按「我來處理」就不再撥）。 */
@@ -445,7 +621,7 @@ class CareController(
         val line = ackLine(name, by)
         ui.alarm(true, "$by 已接手處理"); ui.bubble(line)
         inc.say("系統", "$by 在 App 按下「我來處理」", now())
-        scope.launch { voice.speak(line); cloud.saveIncident(inc, null, false) }
+        scope.launch { sayDuringAlert(line); cloud.saveIncident(inc, null, false) }
     }
 
     // ---------------------------------------------------------------- 表情臉上的大按鈕
@@ -578,12 +754,24 @@ class CareController(
 
     /** 離線聽到緊急詞（救命、跌倒、好痛…）：不用叫名字，直接走跌倒詢問。 */
     fun onHeardEmergency(word: String) {
+        if (state == CareState.ALERT) {
+            // 警報中（即時語音連不上時才會走到這裡）：喊救護車就撥 119，其他緊急詞就安撫
+            ui.log("警報中聽到「$word」")
+            val inc = incident
+            if (word == "救護車" && inc != null) scope.launch { ambulance(inc, "喊「救護車」") }
+            else if (word != "救護車") scope.launch { voice.speak("${name}，我在這裡，家人已經通知了。要叫救護車就說「救護車」。") }
+            return
+        }
         if (state !in setOf(CareState.MONITOR, CareState.SUSPECT, CareState.CHAT, CareState.COOLDOWN)) return
         ui.log("聽到「$word」")
         waitUpright = false
         if (state == CareState.CHAT) endChat()
-        fall(detector.lastPx, FallReason.CHAT)
+        // 喊「救護車」：不用再問有沒有跌倒，直接警報＋撥 119（3 秒可取消）
+        fall(detector.lastPx, if (word == "救護車") FallReason.AMBULANCE else FallReason.CHAT)
     }
+
+    /** 警報中：離線聆聽在機器人說話時也不讓出麥克風（才聽得到「救護車」）。 */
+    val alerting: Boolean get() = state == CareState.ALERT
 
     fun startChat(reason: String, opening: String? = null) {
         if (state != CareState.MONITOR || inCall) { ui.log("沒有開始聊天（$reason）：現在是「${state.label}」${if (inCall) "、通話中" else ""}"); return }
@@ -742,7 +930,8 @@ class CareController(
                                 ev.reply.complete("已經通知，機器人正在處理。")
                                 ui.log("即時聊天中聽到緊急狀況：${out.what}")
                                 live.close(); liveActive = false
-                                fall(detector.lastPx, FallReason.CHAT) // 會取消這段聊天，改走跌倒詢問
+                                val amb = out.what.contains("救護車") || out.what.contains("119") || out.what.contains("一一九")
+                                fall(detector.lastPx, if (amb) FallReason.AMBULANCE else FallReason.CHAT) // 會取消這段聊天；救護車＝直接警報＋撥 119
                                 return true
                             }
                             is LiveOut.Video -> {
@@ -947,6 +1136,8 @@ class CareController(
     companion object {
         /** 回答「沒事」後，多久內不再因「消失」詢問。 */
         const val VANISH_MUTE_MS = 10 * 60_000L
+        const val ALARM_BURST_MS = 10_000L        // 警報聲先響 10 秒
+        const val ALARM_REPEAT_MS = 120_000L      // 沒人接手時每 2 分鐘再響一次
         const val TAG = "Neara"
         /** 即時語音：兩邊都沒說話 25 秒就結束；一次最長 20 分鐘。 */
         const val LIVE_IDLE_MS = 25_000L

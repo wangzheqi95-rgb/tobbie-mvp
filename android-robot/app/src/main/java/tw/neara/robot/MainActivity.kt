@@ -409,6 +409,7 @@ class MainActivity : AppCompatActivity(), CareUi {
     ).also { w ->
         w.meter = { row -> care.vision?.recordWake(row) }
         w.trace = { line -> care.vision?.recordLine(System.currentTimeMillis(), line) }
+        w.ignore = { label -> voice.speakingText?.contains(label) == true } // 機器人自己正在說這個詞
     }
 
     private fun voiceStatusText(): String {
@@ -515,6 +516,7 @@ class MainActivity : AppCompatActivity(), CareUi {
 
     override fun state(s: CareState) = runOnUiThread {
         current = s
+        wake?.pause(micTaken()) // 進出警報時，重新決定離線聆聽要不要讓出麥克風
         val look = lookOf(s)
         face.mood = moodFor(s)
         stateView.text = look.label
@@ -557,8 +559,28 @@ class MainActivity : AppCompatActivity(), CareUi {
     /** 麥克風被占用（機器人說話或在聽、即時語音、通話中）時，離線喚醒詞要暫停。 */
     @Volatile private var voiceBusy = false
     @Volatile private var liveBusy = false
-    private fun micTaken() = voiceBusy || liveBusy || care.inCall
+    // 警報中機器人說話時，離線聆聽照樣聽（才聽得到「救護車」；機器人自己說出口的詞會略過）
+    private fun micTaken() = (voiceBusy && !(::care.isInitialized && care.alerting)) || liveBusy || care.inCall
     override fun micBusy(busy: Boolean) = runOnUiThread { liveBusy = busy; wake?.pause(micTaken()) }
+    /** 撥 119 前倒數：大按鈕「取消」，sec 秒內沒按就回傳 true（撥）。 */
+    override suspend fun ambulanceCountdown(sec: Int): Boolean {
+        val result = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        runOnUiThread {
+            val btn = Button(this).apply {
+                text = "取消撥打 119（$sec）"; textSize = 32f; setPadding(48, 48, 48, 48)
+                backgroundTintList = ColorStateList.valueOf(Color.parseColor("#B3261E")); setTextColor(Color.WHITE)
+            }
+            val dlg = android.app.AlertDialog.Builder(this).setTitle("正在幫您打 119").setView(btn).setCancelable(false).create()
+            btn.setOnClickListener { result.complete(false); dlg.dismiss() }
+            dlg.show()
+            lifecycleScope.launch {
+                for (left in sec downTo 1) { if (result.isCompleted) return@launch; btn.text = "取消撥打 119（$left）"; delay(1000) }
+                if (result.complete(true)) dlg.dismiss()
+            }
+        }
+        return result.await()
+    }
+
     override fun wakeHeard() {
         runCatching {
             val t = android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 70)

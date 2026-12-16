@@ -360,6 +360,58 @@ function liveConfirmSetup({ model, name, reason, voice }) {
   };
 }
 
+// ------------------------------------------------------------------ 警報中陪伴（即時語音：長輩隨時可以說話）
+/** 警報中可以用的功能：叫救護車、打給家人、記下長輩的狀況、長輩說沒事（只通知家人，不解除警報）。 */
+const ALERT_TOOLS = [{
+  functionDeclarations: [
+    {
+      name: "call_ambulance",
+      description: "長輩要叫救護車、要打 119、說快不行了、喘不過氣、胸口很痛、意識不清。立刻呼叫，不要先問。",
+      parameters: { type: "OBJECT", properties: { said: { type: "STRING", description: "長輩說了什麼（簡短）" } } },
+    },
+    LIVE_TOOLS[0].functionDeclarations.find((f) => f.name === "call_family"),
+    {
+      name: "report_condition",
+      description: "長輩說了自己的狀況（哪裡痛、怎麼跌的、頭暈、流血、能不能動），記下來給家人看。",
+      parameters: { type: "OBJECT", properties: { what: { type: "STRING", description: "長輩的狀況（簡短）" } }, required: ["what"] },
+    },
+    {
+      name: "elder_says_ok",
+      description: "長輩說自己沒事了、不用擔心。只會通知家人，不會解除警報。",
+      parameters: { type: "OBJECT", properties: { said: { type: "STRING", description: "長輩說了什麼（簡短）" } } },
+    },
+  ].filter(Boolean),
+}];
+
+/** 警報中陪伴的系統提示：安撫、聽狀況、需要就叫救護車；不聊別的。 */
+function alertPrompt(name, reason) {
+  return `你是居家照護機器人。${name}剛剛發生緊急狀況（${reason || "需要幫忙"}），機器人已經通知家人，現在你要陪著${name}，直到家人來。
+請說台灣華語，口氣溫暖、冷靜，一次只說一兩句短話，然後安靜聽。長輩隨時可能打斷你，被打斷就停下來聽。
+第一句：告訴${name}已經通知家人了，請先不要亂動，有什麼狀況都可以跟你說。
+長輩要叫救護車、打 119，或聽起來很危險（喘不過氣、胸口痛、說不清楚話、大量流血），立刻呼叫 call_ambulance，不要先問。
+長輩說哪裡痛、怎麼跌的、能不能動，呼叫 report_condition 記下來，再簡短安撫。
+長輩說要打給某位家人，用 call_family（先問一句「要打給○○嗎？」，說好再 confirmed=true）。
+長輩說沒事了，呼叫 elder_says_ok，然後告訴他「好，我跟家人說了。警報要按畫面上的『我沒事了』或等家人來才會關。」
+長輩只說中文：聽到韓文、日文等其他語言是雜音聽錯了，請長輩再說一次。
+長輩沒說話時就安靜陪著，每次最多問一句「${name}，還好嗎？」，不要一直講話。不要聊其他事情。`;
+}
+
+/** 警報中陪伴的即時語音設定（鎖在臨時通行證裡）。 */
+function liveAlertSetup({ model, name, reason, voice, handle }) {
+  return {
+    model: `models/${model}`,
+    generationConfig: {
+      responseModalities: ["AUDIO"],
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: LIVE_VOICES[voice] ? voice : "Aoede" } } },
+    },
+    systemInstruction: { parts: [{ text: alertPrompt(name, reason) }] },
+    tools: ALERT_TOOLS,
+    inputAudioTranscription: {},
+    outputAudioTranscription: {},
+    sessionResumption: handle ? { handle } : {},
+  };
+}
+
 /** 即時語音的工具呼叫 → 要回給 AI 的結果（result）＋機器人要做的事（action）。 */
 async function resolveLiveCall(call, deps) {
   const a = call.args || {};
@@ -373,5 +425,5 @@ async function resolveLiveCall(call, deps) {
   return { result: r.reply, ...(r.action ? { action: r.action } : {}) };
 }
 
-module.exports = { toolsFor, LIVE_MODELS, LIVE_VOICES, LIVE_TOOLS, livePrompt, liveSetup, resolveLiveCall, CONFIRM_TOOLS, confirmPrompt, liveConfirmSetup,
+module.exports = { toolsFor, LIVE_MODELS, LIVE_VOICES, LIVE_TOOLS, livePrompt, liveSetup, resolveLiveCall, CONFIRM_TOOLS, confirmPrompt, liveConfirmSetup, ALERT_TOOLS, alertPrompt, liveAlertSetup,
   taipeiNow, lunarDay, TOOLS, assistantPrompt, geminiAssist, weatherText, normCity, CITIES, findContact, resolveCall, nextDate };

@@ -214,10 +214,13 @@ class WakeListener(
     @Volatile private var lastFireAt = 0L
     /** 除錯紀錄：每次偵測到關鍵詞、為什麼略過（辨識紀錄打開時存到檔案）。 */
     @Volatile var trace: ((String) -> Unit)? = null
+    /** 這個詞要不要略過（機器人自己正在說這個詞，免得聽到自己）。 */
+    @Volatile var ignore: ((String) -> Boolean)? = null
 
     /** 模型偵測到一個關鍵詞（label＝「@」後面的字，例如「小安」「救命」）。 */
     private fun handle(label: String) {
         if (paused) { trace?.invoke("離線語音偵測到「$label」，但正在讓出麥克風，略過"); return }
+        if (ignore?.invoke(label) == true) { trace?.invoke("離線語音偵測到「$label」，但機器人自己正在說這個詞，略過"); return }
         val now = System.currentTimeMillis()
         // 除錯用：記下偵測到什麼（只在這支手機的日誌，不上傳）。只會是喚醒詞或緊急詞，不會有其他對話內容
         android.util.Log.i(CareController.TAG, "離線語音偵測到：$label")

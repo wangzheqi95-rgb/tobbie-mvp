@@ -43,6 +43,7 @@ enum class FallReason(val label: String, val byElder: Boolean = false) {
     CHAT("聊天中提到緊急狀況", byElder = true),
     RADAR("毫米波雷達偵測到跌倒"),
     BUTTON("長輩按下「我需要幫忙」", byElder = true),
+    AMBULANCE("長輩喊「救護車」", byElder = true),
     TEST("（測試）模擬跌倒"),
     ;
 

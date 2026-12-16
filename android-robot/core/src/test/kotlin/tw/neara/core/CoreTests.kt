@@ -231,7 +231,7 @@ fun main(args: Array<String>) {
     check("空白不擋", !Replies.notChinese(""))
     check("模擬跌倒一律測試", FallReason.TEST.isTest(false) && FallReason.TEST.isTest(true))
     check("暫停底盤：鏡頭偵測的跌倒是測試", FallReason.LYING.isTest(true) && FallReason.VANISH.isTest(true))
-    check("暫停底盤：長輩按求救照常通知", !FallReason.BUTTON.isTest(true) && !FallReason.CHAT.isTest(true))
+    check("暫停底盤：長輩按求救照常通知", !FallReason.BUTTON.isTest(true) && !FallReason.CHAT.isTest(true) && !FallReason.AMBULANCE.isTest(true))
     check("沒暫停：都照常通知", !FallReason.LYING.isTest(false) && !FallReason.BUTTON.isTest(false))
     check("沒事 → OK", Replies.classify("我沒事啦") == Answer.OK)
     check("好痛 → HELP", Replies.classify("好痛起不來") == Answer.HELP)
@@ -562,9 +562,9 @@ private fun incidentThreadTest() {
     run {
         val known = setOf("x", "iǎo", "ān", "j", "iù", "m", "ìng", "d", "iē", "ǎo", "h", "t", "òng", "ù", "ch", "ē", "q", "ǐ", "b", "l", "ái", "āng", "w", "ǒ")
         val (kw, skipped) = WakeWords.keywords("小安", WakeWords.DEFAULT_WAKE_TOKENS, known)
-        check("喚醒詞：關鍵詞字串", kw.startsWith("x iǎo ān @小安/j iù m ìng @救命") && kw.split("/").size == 7 && skipped.isEmpty(), kw)
+        check("喚醒詞：關鍵詞字串", kw.startsWith("x iǎo ān @小安/j iù m ìng @救命") && kw.split("/").size == 6 && skipped.isEmpty() && "跌倒" !in kw, kw)
         val (kw2, sk2) = WakeWords.keywords("阿福", "zz ū", known)
-        check("喚醒詞：不認得的拼音就跳過，緊急詞還在", sk2 == listOf("阿福") && kw2.split("/").size == 6, "$sk2")
+        check("喚醒詞：不認得的拼音就跳過，緊急詞還在", sk2 == listOf("阿福") && kw2.split("/").size == 5, "$sk2")
     }
     check("喚醒詞：靈敏度高比較容易觸發", WakeWords.sensitivity("high").threshold < WakeWords.sensitivity("mid").threshold && WakeWords.sensitivity("low").threshold > WakeWords.sensitivity("mid").threshold)
 

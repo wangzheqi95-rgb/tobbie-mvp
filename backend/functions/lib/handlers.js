@@ -175,6 +175,32 @@ async function postNotice(deps, dev, body) {
   return { ok: true, notified: r.users };
 }
 
+/**
+ * 警報中的新消息（長輩說沒事、機器人幫忙叫了救護車）：馬上通知這次事件已經通知過的家人＋守護中心名單上的家人。
+ * 同一個事件、同一種消息 1 分鐘內只發一次。內容也記進事件的通知紀錄。
+ */
+const ALERT_UPDATES = { elderOk: "說自己沒事了（警報還沒解除）", ambulance: "要叫救護車，機器人正在撥 119" };
+async function postIncidentUpdate(deps, dev, incidentId, body) {
+  const kind = String(body.kind || "");
+  if (!ALERT_UPDATES[kind]) throw new HttpError(400, "kind 不合法");
+  const iref = dev.ref.collection("incidents").doc(incidentId);
+  const snap = await iref.get();
+  if (!snap.exists) throw new HttpError(404, "找不到事件");
+  const inc = snap.data();
+  if (inc.test) return { ok: true, skipped: "測試事件不通知" };
+  const last = ((inc.updateAt || {})[kind]) || 0;
+  if (deps.now() - last < 60 * 1000) return { ok: true, skipped: "1 分鐘內已通知過" };
+  const d = dev.data;
+  const elder = d.elderName || "長輩";
+  const said = String(body.text || "").slice(0, 100);
+  const msg = { level: kind === "ambulance" ? "critical" : "info", title: `${elder}${ALERT_UPDATES[kind]}`, body: said ? `${elder}說：「${said}」` : "請打開 App 查看。" };
+  const to = C.guardianOrder(d);
+  const results = await notifyUsers(deps, to, msg, { deviceId: dev.id, incidentId });
+  await iref.set({ updateAt: { ...(inc.updateAt || {}), [kind]: deps.now() } }, { merge: true });
+  await logNotification(deps, dev.id, incidentId, msg, { to, results });
+  return { ok: true, notified: results.users };
+}
+
 /** 機器人上傳 Health Connect 讀到的手錶資料（心率樣本、今天步數）。 */
 async function postHealth(deps, dev, body) {
   const ref = dev.ref.collection("health").doc("latest");
@@ -399,8 +425,9 @@ async function liveSession(deps, dev, body) {
   let lastErr = null;
   for (const model of deps.liveModels || A.LIVE_MODELS) {
     try {
-      const setup = body.mode === "confirm"
-        ? A.liveConfirmSetup({ model, name, voice, reason: String(body.reason || "").slice(0, 60) }) // 跌倒詢問：只問狀況
+      const reason = String(body.reason || "").slice(0, 60);
+      const setup = body.mode === "confirm" ? A.liveConfirmSetup({ model, name, voice, reason }) // 跌倒詢問：只問狀況
+        : body.mode === "alert" ? A.liveAlertSetup({ model, name, voice, reason, handle }) // 警報中陪伴
         : A.liveSetup({ model, name, ctx, voice, handle });
       const token = await deps.liveToken(setup);
       return { token, model, voice, url: LIVE_WS_URL };
@@ -455,6 +482,8 @@ async function route(deps, req) {
   if (method === "POST" && path === "/api/device/line-message") return lineMessage(deps, dev, body);
   if (method === "POST" && path === "/api/device/live-session") return liveSession(deps, dev, body);
   if (method === "POST" && path === "/api/device/live-tool") return liveTool(deps, dev, body);
+  const um = /^\/api\/device\/incidents\/([A-Za-z0-9_-]{6,120})\/update$/.exec(path);
+  if (method === "POST" && um) return postIncidentUpdate(deps, dev, um[1], body);
   if (method === "POST" && path === "/api/device/live-log") return liveLog(deps, dev, body);
   if (method === "POST" && path === "/api/device/reminders") return postReminders(deps, dev, body);
   if (method === "POST" && path === "/api/device/health") return postHealth(deps, dev, body);
@@ -997,7 +1026,7 @@ async function purgeExpired(deps, incidentsQueryOlderThan, chatsQueryOlderThan) 
 
 module.exports = {
   HttpError, route, authDevice, register, heartbeat, postIncident, patchIncident, chat, lineMessage, contactsOf,
-  liveSession, liveTool, liveLog, LIVE_WS_URL,
+  liveSession, liveTool, liveLog, LIVE_WS_URL, postIncidentUpdate,
   postReminders, updateReminders, applyReminderOps, getAiRules, updateAiRules, aiRulesOf,
   bindDevice, resolveIncident, updateDeviceConfig, createLineLinkCode, lineWebhook, onIncidentWritten, purgeExpired,
   startVideoCall, endVideoCall, robotCall, robotStartCall, answerRobotCall, deleteMyAccount, sendTestAlert, postHealth, createInviteCode, updateGuardians, updateMyProfile, ackIncident, escalateDue, notifyOffline, dailySummary, notifyUsers,

@@ -13,7 +13,7 @@ object WakeWords {
     /** 緊急詞（繁體，對應 Replies.EMERGENCY_WORDS）→ 拼音單位。 */
     val EMERGENCY: Map<String, String> = linkedMapOf(
         "救命" to "j iù m ìng",
-        "跌倒" to "d iē d ǎo",
+        // 「跌倒」拿掉了（2026-12-16）：聊天、看新聞提到這兩個字也會觸發跌倒詢問
         "好痛" to "h ǎo t òng",
         "救護車" to "j iù h ù ch ē",
         "起不來" to "q ǐ b ù l ái",
