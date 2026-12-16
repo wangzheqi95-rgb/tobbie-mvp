@@ -35,6 +35,18 @@ interface Chassis {
     suspend fun alarm(dir: Char?, turnMs: Int) {}
     suspend fun normal() {}
     suspend fun turn(dir: Char, ms: Int)
+    /**
+     * 邊轉邊看的一小段（約 0.6 秒）：rotDegPerSec 正＝機器人往左轉、負＝往右；velocity 公尺／秒，正＝前進。
+     * 兩個都是 0＝停。預設（不支援連續控制的底盤）用短短的轉向／前進代替。
+     */
+    suspend fun drive(rotDegPerSec: Double, velocity: Double) {
+        when {
+            rotDegPerSec > 0 -> turn('L', 250)
+            rotDegPerSec < 0 -> turn('R', 250)
+            velocity > 0 -> forward(300)
+            velocity < 0 -> backward(300)
+        }
+    }
     suspend fun forward(ms: Int) {}
     /** 慢慢往後退（長輩太近時）。注意：S6 遙控後退時不會避障。 */
     suspend fun backward(ms: Int) {}
@@ -88,6 +100,7 @@ class S6Chassis(ip: String, tokenHex: String) : Chassis {
         io { s6.remoteMove(sign * RoborockS6.TURN_DEG_PER_SEC, 0.0, ms) }
     }
     override suspend fun forward(ms: Int) { io { s6.remoteMove(0.0, RoborockS6.MAX_VELOCITY, ms) } } // 0.15 m/s
+    override suspend fun drive(rotDegPerSec: Double, velocity: Double) { io { s6.driveStep(rotDegPerSec, velocity) } }
     override suspend fun backward(ms: Int) { io { s6.remoteMove(0.0, -RoborockS6.BACK_VELOCITY, ms) } } // 0.1 m/s
     override suspend fun volume(): Int? = io { s6.soundVolume() }
     override suspend fun setVolume(v: Int) { io { s6.setSoundVolume(v) } }

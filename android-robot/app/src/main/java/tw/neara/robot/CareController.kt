@@ -30,6 +30,10 @@ import tw.neara.core.FollowPlanner
 import tw.neara.core.torsoRatio
 import tw.neara.core.followTarget
 import tw.neara.core.FollowConfig
+import tw.neara.core.FollowServo
+import tw.neara.core.ServoConfig
+import tw.neara.core.Drive
+import tw.neara.core.MotionVerifier
 import tw.neara.core.VisionRow
 import tw.neara.core.Incident
 import tw.neara.core.Lines
@@ -95,7 +99,13 @@ class CareController(
     /** 看懂長輩在做什麼、什麼時候需要關心。 */
     private val tracker = ActivityTracker(startMs = System.currentTimeMillis())
     /** 跟著長輩轉向、靠近（有底盤時）。 */
-    private val follower = FollowPlanner()
+    private val follower = FollowPlanner()   // 看不到人時「找人」（每次轉一點，最多一圈）
+    private val servo = FollowServo()        // 看得到人時「邊轉邊看」
+    @Volatile private var driving = false    // 邊轉邊看正在動
+    private var lastDriveAt = 0L
+    private val motion = MotionVerifier()     // 遠處的人用「會動」確認是人
+    private var motionLogged = false
+    private var lastNotPersonSnap = 0L
     @Volatile private var moving = false
     /** 提醒（吃藥、看醫生…），存在這支手機。 */
     val reminders = ReminderStore(prefs)
@@ -224,9 +234,20 @@ class CareController(
         if (follower.cfg.farTorso != far || follower.cfg.backEnabled != back)
             follower.cfg = FollowConfig(farTorso = far, nearTorso = maxOf(far + 0.1, 0.3), backTorso = maxOf(far + 0.15, 0.40), backEnabled = back)
         // 聊天中底盤不動：輪子的聲音離麥克風太近，會蓋過長輩說話
-        if (state !in setOf(CareState.MONITOR, CareState.COOLDOWN)) { follower.pause(t); return }
+        if (state !in setOf(CareState.MONITOR, CareState.COOLDOWN)) { follower.pause(t); servo.reset(); driving = false; return } // 邊轉邊看每段只動 0.6 秒，不送就會自己停
         val m = person?.let { measure(it, aspect, 0.3f) }
-        val move = follower.update(m?.hipX, person?.let { torsoRatio(it) }, tracker.activity == Activity.LYING, t) ?: return
+        val torso = person?.let { torsoRatio(it) }
+        val lying = tracker.activity == Activity.LYING
+        if (servo.cfg.far != far || servo.cfg.backEnabled != back)
+            servo.cfg = ServoConfig(far = far, farStop = far + 0.08, back = maxOf(far + 0.15, 0.40), backStop = maxOf(far + 0.15, 0.40) - 0.05, backEnabled = back)
+        if (m != null) {
+            // 看得到人：邊轉邊看（每 0.4 秒用最新的位置決定這一小段怎麼動）
+            follower.update(m.hipX, torso, lying, t) // 只用來記「什麼時候還看得到人」，它的動作不執行
+            servoStep(servo.update(m.hipX, torso, lying), t)
+            return
+        }
+        if (driving) { servoStep(Drive.STOP, t); servo.reset() } // 轉到一半人不見了：馬上停
+        val move = follower.update(null, null, lying, t) ?: return // 看不到人：照舊「找人」
         decision = when (move) { is FollowMove.Turn -> "TURN_${move.side}"; is FollowMove.Forward -> "FWD"; is FollowMove.Backward -> "BACK" }
         decisionMs = when (move) { is FollowMove.Turn -> move.ms; is FollowMove.Forward -> move.ms; is FollowMove.Backward -> move.ms }
         if (moving) { decisionSkip = "busy"; return }
@@ -243,6 +264,27 @@ class CareController(
             } catch (e: Exception) {
                 ui.log("跟隨移動失敗：${e.message}")
             } finally { moving = false }
+        }
+    }
+
+    /** 送出邊轉邊看的一小段（每次約 0.6 秒，0.4 秒後用新的位置再送下一段）；停的時候只送一次「停」。 */
+    private fun servoStep(d: Drive, t: Long) {
+        if (d.still && !driving) return
+        if (!d.still && t - lastDriveAt < DRIVE_EVERY_MS) return
+        if (moving) { decisionSkip = "busy"; return }
+        // 正＝往人在「畫面」左邊的方向轉；畫面左右跟機器人左右對調時（swapLR）反過來
+        val rot = if (prefs.swapLR) -d.rot else d.rot
+        decision = if (d.still) "STOP" else "SERVO"
+        decisionMs = (rot.toInt())
+        decisionSkip = if (d.velocity != 0.0) "v=%.2f".format(d.velocity) else ""
+        driving = !d.still
+        lastDriveAt = t
+        if (!d.still) cameraMoving(800)
+        moving = true
+        scope.launch {
+            try { chassis.drive(rot, d.velocity) }
+            catch (e: Exception) { ui.log("跟隨移動失敗：${e.message}"); driving = false; servo.reset() }
+            finally { moving = false }
         }
     }
 
@@ -289,13 +331,17 @@ class CareController(
      */
     private fun verifyPerson(poses: List<Pose>, aspect: Double, t: Long) {
         val seg = segmenter ?: run { detector.verifiedPerson = true; return }
-        if (detector.confirmed) { verifier.reset(); return }
-        detector.verifiedPerson = verifier.verified(t)
-        if (verifyBusy || t - lastVerifyAt < 400) return
+        if (detector.confirmed) { verifier.reset(); motion.reset(); motionLogged = false; return }
         val cand = poses.filter { p ->
             val m = measure(p, aspect, detector.cfg.minVisibility)
             m != null && m.deg < detector.cfg.uprightDeg && PersonCheck.plausible(p, aspect, detector.cfg.minVisibility)
-        }.maxByOrNull { torsoRatio(it) ?: 0.0 } ?: return
+        }.maxByOrNull { torsoRatio(it) ?: 0.0 }
+        // 遠處的人：分割模型看不清楚，改看 10 秒內有沒有自然的動作（機器人自己在動時不算）
+        if (cand != null) motion.add(cand, t, driving || moving)
+        val byMotion = motion.verified(t, cand?.let { torsoRatio(it) })
+        if (byMotion && !motionLogged) { motionLogged = true; ui.log("遠處的人：看到自然的動作，確認是人") }
+        detector.verifiedPerson = verifier.verified(t) || byMotion
+        if (cand == null || verifyBusy || t - lastVerifyAt < 400) return
         val frame = snapshot() ?: return
         verifyBusy = true; lastVerifyAt = t
         scope.launch(Dispatchers.Default) {
@@ -304,6 +350,11 @@ class CareController(
                 if (r != null) {
                     lastSeg = r; lastSegAt = now()
                     verifier.record(r.ok, now())
+                    // 不像人：每 30 秒最多存一張小圖（畫出它把哪裡當成人），看它到底把什麼當成人
+                    if (!r.ok && now() - lastNotPersonSnap > 30_000) vision?.let { v ->
+                        lastNotPersonSnap = now()
+                        v.snapNotPerson(now(), frame, cand, r.head, r.body)
+                    }
                     android.util.Log.i(TAG, "人像確認：${if (r.ok) "是人" else "不像人"}（頭部頭髮或臉 %.0f%%、身體衣服或皮膚 %.0f%%）".format(r.head * 100, r.body * 100))
                 }
                 verifyBusy = false
@@ -1175,6 +1226,7 @@ class CareController(
     companion object {
         /** 回答「沒事」後，多久內不再因「消失」詢問。 */
         const val VANISH_MUTE_MS = 10 * 60_000L
+        const val DRIVE_EVERY_MS = 400L          // 邊轉邊看：每 0.4 秒看一次、送一段
         const val ALARM_BURST_MS = 10_000L        // 警報聲先響 10 秒
         const val ALARM_REPEAT_MS = 120_000L      // 沒人接手時每 2 分鐘再響一次
         const val TAG = "Neara"

@@ -100,3 +100,56 @@ fun torsoRatio(p: Pose, minVis: Float = 0.3f): Double? {
  */
 fun followTarget(poses: List<Pose>, minVis: Float = 0.6f): Pose? =
     poses.mapNotNull { p -> torsoRatio(p, minVis)?.let { p to it } }.maxByOrNull { it.second }?.first
+
+/**
+ * 邊轉邊看（閉環控制）：看得到人時每 0.4 秒用最新的位置決定這一小段要怎麼動。
+ *  - 轉向：偏離中間超過 startZone（15%）才開始轉；轉的時候偏越多轉越快，進到 stopZone（8%）以內就停
+ *  - 距離：人轉正了（偏離不到 15%）才前進或後退；太遠（軀幹 < far）往前，到 farStop 停；太近（> back）往後，到 backStop 停
+ *  - 看不到人、人躺著：馬上停（躺著時不靠近，交給跌倒流程）
+ * rot：每秒幾度，正＝往人在畫面左邊的方向轉、負＝往右；velocity：公尺／秒，正＝前進。
+ */
+data class Drive(val rot: Double, val velocity: Double) {
+    val still get() = rot == 0.0 && velocity == 0.0
+    companion object { val STOP = Drive(0.0, 0.0) }
+}
+
+data class ServoConfig(
+    val startZone: Double = 0.15,
+    val stopZone: Double = 0.08,
+    val degPerUnit: Double = 250.0,   // 偏離 0.1（畫面寬度 10%）→ 每秒轉 25 度
+    val minRot: Double = 20.0, val maxRot: Double = 90.0,
+    val far: Double = 0.20, val farStop: Double = 0.28,
+    val back: Double = 0.40, val backStop: Double = 0.35,
+    val backEnabled: Boolean = true,
+    val forwardV: Double = 0.12, val backV: Double = 0.08,
+)
+
+class FollowServo(var cfg: ServoConfig = ServoConfig()) {
+    private var turning = false
+    private var linear = 0 // 1 前進中、-1 後退中、0 沒有
+
+    /** px：人的水平位置（0–1，null＝看不到）；torso：軀幹佔畫面高度比例。回傳這一小段要怎麼動（STOP＝停）。 */
+    fun update(px: Double?, torso: Double?, lying: Boolean): Drive {
+        if (px == null) { turning = false; linear = 0; return Drive.STOP }
+        val e = px - 0.5
+        val off = abs(e)
+        turning = if (turning) off > cfg.stopZone else off > cfg.startZone
+        val rot = if (!turning) 0.0 else {
+            val speed = (off * cfg.degPerUnit).coerceIn(cfg.minRot, cfg.maxRot)
+            if (e < 0) speed else -speed // 人在畫面左邊 → 往左轉（正）
+        }
+        // 距離：沒轉正、躺著、看不到軀幹就不前後動
+        linear = when {
+            lying || torso == null || off > cfg.startZone -> 0
+            linear == 1 -> if (torso < cfg.farStop) 1 else 0
+            linear == -1 -> if (cfg.backEnabled && torso > cfg.backStop) -1 else 0
+            torso < cfg.far -> 1
+            cfg.backEnabled && torso > cfg.back -> -1
+            else -> 0
+        }
+        val v = when (linear) { 1 -> cfg.forwardV; -1 -> -cfg.backV; else -> 0.0 }
+        return Drive(rot, v)
+    }
+
+    fun reset() { turning = false; linear = 0 }
+}

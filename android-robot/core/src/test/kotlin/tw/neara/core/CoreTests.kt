@@ -290,6 +290,42 @@ fun main(args: Array<String>) {
         check("畫面暫存：挑倒前 2.5 秒到倒後 0.5 秒", p.size == 6 && p.first().first == 4500L && p.last().first == 8500L, "${p.map { it.first }}")
         check("畫面暫存：沒有跌倒時間挑最後幾張", FrameRing.pick(all, null, null, 3).map { it.first } == listOf(9000L, 9500L, 10000L))
     }
+    run {
+        val sv = FollowServo()
+        check("閉環：偏 10% 還不轉（要超過 15% 才開始）", sv.update(0.40, 0.25, false).rot == 0.0)
+        val a = sv.update(0.20, 0.25, false)
+        check("閉環：人在左邊 30% → 往左轉、偏越多越快", a.rot > 0 && a.rot == 75.0 && a.velocity == 0.0, "$a")
+        val b = sv.update(0.40, 0.25, false)
+        check("閉環：快到中間減速，還沒進 8% 繼續轉", b.rot in 20.0..30.0, "$b")
+        check("閉環：進到中間 ±8% 就停", sv.update(0.45, 0.25, false).rot == 0.0)
+        check("閉環：人在右邊 → 往右轉（負）", FollowServo().update(0.9, 0.25, false).rot == -90.0)
+        check("閉環：看不到人馬上停", sv.update(null, null, false).still)
+        val f = FollowServo()
+        check("閉環：太遠（軀幹 15%）往前", f.update(0.5, 0.15, false).velocity > 0)
+        check("閉環：走到 25% 還沒到 28% 繼續走", f.update(0.5, 0.25, false).velocity > 0)
+        check("閉環：到 28% 停", f.update(0.5, 0.29, false).velocity == 0.0)
+        check("閉環：沒轉正不前進", FollowServo().update(0.8, 0.10, false).velocity == 0.0)
+        check("閉環：躺著不靠近", FollowServo().update(0.5, 0.10, true).velocity == 0.0)
+        val bk = FollowServo()
+        check("閉環：太近（45%）後退", bk.update(0.5, 0.45, false).velocity < 0)
+        check("閉環：退到 37% 繼續退", bk.update(0.5, 0.37, false).velocity < 0)
+        check("閉環：退到 34% 停", bk.update(0.5, 0.34, false).velocity == 0.0)
+        check("閉環：關掉後退就不退", FollowServo(ServoConfig(backEnabled = false)).update(0.5, 0.45, false).velocity == 0.0)
+    }
+    run {
+        // 遠處（軀幹 0.12）：靜止的東西只會小抖，不算人；會走動的人算
+        val still = MotionVerifier()
+        for (i in 0..100) { val j = (i % 3) * 0.004f; still.add(pose(0.66f + j to 0.40f, 0.66f + j to 0.52f), i * 100L, false) }
+        check("會動確認：靜止的東西（小抖）不算人", !still.verified(10_000, 0.12))
+        val walk = MotionVerifier()
+        for (i in 0..50) { val x = 0.3f + i * 0.003f; walk.add(pose(x to 0.40f, x to 0.52f), i * 100L, false) }
+        check("會動確認：遠處走動的人算", walk.verified(5000, 0.12))
+        check("會動確認：近的人交給分割模型", !walk.verified(5000, 0.30))
+        val moving = MotionVerifier()
+        for (i in 0..50) { val x = 0.3f + i * 0.003f; moving.add(pose(x to 0.40f, x to 0.52f), i * 100L, true) }
+        check("會動確認：機器人自己在轉（畫面晃）不算", !moving.verified(5000, 0.12))
+        check("會動確認：過了 10 秒沒再動就失效", walk.verified(5000, 0.12) && !walk.verified(16_000, 0.12))
+    }
     check("韓文雜音不算中文", Replies.notChinese("위시"))
     check("日文假名不算中文", Replies.notChinese("ありがとう"))
     check("中文是中文", !Replies.notChinese("我沒事"))
@@ -609,6 +645,14 @@ private fun s6SessionTests() {
     check("遙控：2 秒前進分 5 次連續送", holds == listOf(600, 600, 600, 600, 400), holds.toString())
     check("遙控：總共等的時間＝動作時間＋進入 0.3 秒＋收尾 0.2 秒", slept == 2000L + 300 + 200, "$slept")
     check("遙控：每次 seqnum 遞增", params.map { Regex("\"seqnum\":(\\d+)").find(it)!!.groupValues[1].toInt() } == listOf(1, 2, 3, 4, 5))
+
+    // 邊轉邊看：每段只送一個指令就回來（不等），停＝很短的 0 速度
+    val dp = mutableListOf<String>(); var dslept = 0L
+    val ds = RoborockS6({ m, p -> if (m == "app_rc_move") dp += p; "{}" }, { 0L }, { dslept += it })
+    ds.driveStep(57.3, 0.0); ds.driveStep(0.0, 0.12); ds.driveStep(0.0, 0.0)
+    check("邊轉邊看：每段一個指令、不等（只有進入遙控 0.3 秒）", dp.size == 3 && dslept == 300L, "$dp $dslept")
+    check("邊轉邊看：57 度／秒＝omega 1.0、持續 0.6 秒", dp[0].contains("\"omega\":1.0") && dp[0].contains("\"duration\":600"), dp[0])
+    check("邊轉邊看：停＝0 速度 0.1 秒", dp[2].contains("\"velocity\":0.0") && dp[2].contains("\"duration\":100"), dp[2])
 }
 
 // ---- 事件存檔時，鏡頭還在加骨架（不同執行緒）：不可以閃退

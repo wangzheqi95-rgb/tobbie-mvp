@@ -224,6 +224,21 @@ class RoborockS6(
         lastRcAt = clock()
     }
 
+    /**
+     * 邊轉邊看的一小段：送一個持續 holdMs 的遙控指令就回來（不等），由呼叫的人每 0.4 秒用新的位置再送下一段。
+     * 兩個都是 0＝停（送一個很短的 0 速度指令）。
+     */
+    @Synchronized
+    fun driveStep(rotationDegPerSec: Double, velocity: Double, holdMs: Int = STREAM_HOLD_MS) {
+        val v = velocity.coerceIn(-MAX_VELOCITY, MAX_VELOCITY)
+        val omega = Math.round(Math.toRadians(rotationDegPerSec.coerceIn(-180.0, 180.0)) * 10) / 10.0
+        val ms = if (omega == 0.0 && v == 0.0) 100 else holdMs
+        fun move() { seq += 1; send("app_rc_move", """[{"omega":$omega,"velocity":$v,"duration":$ms,"seqnum":$seq}]""") }
+        if (!rcOpen) startRc()
+        try { move() } catch (e: MiioException) { rcOpen = false; startRc(); move() }
+        lastRcAt = clock()
+    }
+
     private fun startRc() {
         send("app_rc_start", "[]")
         seq = 0

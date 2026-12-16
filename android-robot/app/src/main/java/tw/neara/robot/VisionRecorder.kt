@@ -75,6 +75,15 @@ class VisionRecorder(ctx: Context) {
         io.execute { runCatching { File(dir, "vision-$day-app.log").appendText(line + "\n") } }
     }
 
+    /** 骨架被分割模型判定「不像人」：存一張小圖（畫出骨架），檔名帶頭、身體的比例。 */
+    fun snapNotPerson(t: Long, frame: Bitmap, pose: Pose, head: Double, body: Double) {
+        val day = VisionRow.day(t)
+        val hhmmss = VisionRow.isoTime(t).substring(11, 19).replace(":", "")
+        val copy = frame.copy(Bitmap.Config.ARGB_8888, false) ?: return
+        val event = "notperson-head%02d-body%02d".format((head * 100).toInt().coerceAtMost(99), (body * 100).toInt().coerceAtMost(99))
+        io.execute { runCatching { saveSnap(copy, listOf(pose), File(dir, "vision-$day-$hhmmss-$event.jpg"), event) } }
+    }
+
     private fun saveSnap(src: Bitmap, poses: List<Pose>, out: File, event: String) {
         val w = 320; val h = (src.height * w.toFloat() / src.width).toInt().coerceAtLeast(1)
         val bmp = Bitmap.createScaledBitmap(src, w, h, true).copy(Bitmap.Config.ARGB_8888, true)

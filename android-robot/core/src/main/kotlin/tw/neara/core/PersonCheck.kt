@@ -116,3 +116,49 @@ class PersonVerifier(private val needOf3: Int = 2, private val validMs: Long = 8
     }
     fun reset() = recent.clear()
 }
+
+/**
+ * 遠處的人用「會動」確認是人：人太小（軀幹 < farTorso）時分割模型看不清楚，
+ * 改看 10 秒內骨架有沒有自然的動作——身體中心移動超過半個軀幹長，或手腕、頭移動超過一個軀幹長。
+ * 衣服、椅子、海報這類靜止的東西只會小小地抖，不會通過。機器人自己在動（畫面在晃）的那幾幀不算。
+ * 缺點：電視畫面裡在動的人也可能通過。
+ */
+class MotionVerifier(private val windowMs: Long = 10_000, val farTorso: Double = 0.22) {
+    private data class S(val t: Long, val cx: Double, val cy: Double, val torso: Double, val pts: List<Pair<Double, Double>?>)
+    private val hist = ArrayDeque<S>()
+    private var passedAt = 0L
+
+    /** 加一幀（候選人的骨架）。cameraMoving＝底盤在動，這幀不算。 */
+    fun add(p: Pose, t: Long, cameraMoving: Boolean) {
+        while (hist.isNotEmpty() && t - hist.first().t > windowMs) hist.removeFirst()
+        if (cameraMoving) { hist.clear(); return }
+        val torso = torsoRatio(p, 0.3f) ?: return
+        val cx = (p[11].x + p[12].x + p[23].x + p[24].x) / 4.0
+        val cy = (p[11].y + p[12].y + p[23].y + p[24].y) / 4.0
+        // 頭（鼻子 0）、手腕（15、16）：看得到才算
+        val pts = listOf(0, 15, 16).map { i -> p[i].takeIf { it.visibility >= 0.5f }?.let { it.x.toDouble() to it.y.toDouble() } }
+        // 換了一個人（位置跳很遠或大小差很多）：重新累積
+        hist.lastOrNull()?.let { last ->
+            if (kotlin.math.hypot(cx - last.cx, cy - last.cy) > 3 * last.torso || torso / last.torso !in 0.6..1.6) hist.clear()
+        }
+        hist.addLast(S(t, cx, cy, torso, pts))
+        if (moved()) passedAt = t
+    }
+
+    private fun moved(): Boolean {
+        if (hist.size < 5) return false
+        val torso = hist.map { it.torso }.sorted()[hist.size / 2]
+        fun range(xs: List<Double>) = if (xs.isEmpty()) 0.0 else xs.max() - xs.min()
+        val body = maxOf(range(hist.map { it.cx }), range(hist.map { it.cy }))
+        if (body >= 0.5 * torso) return true
+        for (k in 0 until 3) {
+            val ps = hist.mapNotNull { it.pts[k] }
+            if (ps.size >= 3 && maxOf(range(ps.map { it.first }), range(ps.map { it.second })) >= 1.0 * torso) return true
+        }
+        return false
+    }
+
+    /** 最近 windowMs 內有通過、而且這個人在遠處（近的人交給分割模型）。 */
+    fun verified(now: Long, torso: Double?): Boolean = torso != null && torso < farTorso && passedAt > 0 && now - passedAt <= windowMs
+    fun reset() { hist.clear(); passedAt = 0 }
+}
