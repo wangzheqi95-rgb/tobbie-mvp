@@ -40,7 +40,9 @@ class WakeListener(
     /** 設定頁「喚醒靈敏度」：low／mid／high。換了之後下一次重新開始聽時生效。 */
     private val sensitivity: () -> String = { "mid" },
 ) {
-    @Volatile private var spotter: KeywordSpotter? = null
+    @Volatile private var spotter: KeywordSpotter? = null        // 喚醒詞（照設定的靈敏度）
+    @Volatile private var emergSpotter: KeywordSpotter? = null   // 緊急詞（固定「中」）
+    private var emergKeywords = ""
     @Volatile private var spotterLevel = ""
     private var keywords = ""
     @Volatile private var worker: Thread? = null
@@ -65,6 +67,7 @@ class WakeListener(
         Thread({
             runCatching {
                 keywords = buildKeywords()
+                emergKeywords = WakeWords.emergencyOnly(wakeWord, knownTokens())
                 loadSpotter(sensitivity())
             }.onSuccess {
                 problem = null
@@ -77,23 +80,32 @@ class WakeListener(
     }
 
     /** 喚醒詞（機器人的名字）＋緊急詞 → 模型要的拼音格式。名字換不出拼音時用預設的「小安」。 */
+    private fun knownTokens(): Set<String>? = runCatching {
+        ctx.assets.open("kws/tokens.txt").bufferedReader().readLines().map { it.substringBefore(' ') }.toSet()
+    }.getOrNull()
+
+    /** 只有喚醒詞（緊急詞另外一個實例）。 */
     private fun buildKeywords(): String {
-        val known = runCatching {
-            ctx.assets.open("kws/tokens.txt").bufferedReader().readLines().map { it.substringBefore(' ') }.toSet()
-        }.getOrNull()
+        val known = knownTokens()
         val wakeTokens = if (wakeWord == WakeWords.DEFAULT_WAKE) WakeWords.DEFAULT_WAKE_TOKENS else runCatching {
             WakeWords.tokensFromPinyin(Transliterator.getInstance("Han-Latin").transliterate(wakeWord))
         }.getOrDefault("")
-        val (kw, skipped) = WakeWords.keywords(wakeWord, wakeTokens, known)
-        if (wakeWord in skipped) {
+        return WakeWords.wakeOnly(wakeWord, wakeTokens, known) ?: run {
             ui { log("「$wakeWord」換不出模型認得的拼音，先用「${WakeWords.DEFAULT_WAKE}」當喚醒詞") }
-            return WakeWords.keywords(WakeWords.DEFAULT_WAKE, WakeWords.DEFAULT_WAKE_TOKENS, known).first
+            WakeWords.wakeOnly(WakeWords.DEFAULT_WAKE, WakeWords.DEFAULT_WAKE_TOKENS, null)!!
         }
-        return kw
     }
 
     @Synchronized private fun loadSpotter(level: String) {
+        if (emergSpotter == null) emergSpotter = KeywordSpotter(ctx.assets, configFor("mid"))
         if (spotter != null && spotterLevel == level) return
+        val old = spotter
+        spotter = KeywordSpotter(ctx.assets, configFor(level))
+        spotterLevel = level
+        old?.release()
+    }
+
+    private fun configFor(level: String): KeywordSpotterConfig {
         val s = WakeWords.sensitivity(level)
         val dir = "kws"
         val cfg = KeywordSpotterConfig(
@@ -114,10 +126,7 @@ class WakeListener(
             keywordsThreshold = s.threshold,
             numTrailingBlanks = 1,
         )
-        val old = spotter
-        spotter = KeywordSpotter(ctx.assets, cfg)
-        spotterLevel = level
-        old?.release()
+        return cfg
     }
 
     @SuppressLint("MissingPermission") // 開機時 MainActivity 已經要過麥克風權限
@@ -147,12 +156,16 @@ class WakeListener(
             problem = "喚醒詞設定失敗"; ui { log("喚醒詞設定失敗（$keywords）") }
             return
         }
+        val ekws = emergSpotter
+        val estream: OnlineStream? = if (ekws != null && emergKeywords.isNotBlank()) ekws.createStream(emergKeywords).takeIf { it.ptr != 0L } else null
         record = rec
         val t = Thread({
             val buf = ShortArray(chunk)
             val f = FloatArray(chunk)
             var secStart = System.currentTimeMillis()
             var secRaw = 0.0; var secOut = 0.0; var secGain = 0.0; var nChunks = 0
+            // 記「有人在說話、但沒聽到喚醒詞」：只看音量（比背景大 12 dB 以上連續 0.5 秒），不錄音、不記內容
+            var floor = -60.0; var loudFrom = 0L; var loudMax = -90.0; var lastHitAt = 0L; var lastMissLog = 0L
             try {
                 rec.startRecording()
                 while (!Thread.currentThread().isInterrupted && !paused && !closed) {
@@ -167,7 +180,29 @@ class WakeListener(
                     while (kws.isReady(stream)) {
                         kws.decode(stream)
                         val hit = kws.getResult(stream).keyword
-                        if (hit.isNotBlank()) { kws.reset(stream); handle(hit) } // 偵測到之後要重設，不然會一直回報同一個
+                        if (hit.isNotBlank()) { kws.reset(stream); lastHitAt = System.currentTimeMillis(); handle(hit) } // 偵測到之後要重設，不然會一直回報同一個
+                    }
+                    if (estream != null && ekws != null) {
+                        estream.acceptWaveform(if (n == f.size) f else f.copyOf(n), rate)
+                        while (ekws.isReady(estream)) {
+                            ekws.decode(estream)
+                            val hit = ekws.getResult(estream).keyword
+                            if (hit.isNotBlank()) { ekws.reset(estream); lastHitAt = System.currentTimeMillis(); handle(hit) }
+                        }
+                    }
+                    // 背景音量慢慢跟著走；有人說話一段結束後 1.5 秒內沒偵測到喚醒詞就記一筆
+                    val tNow = System.currentTimeMillis()
+                    if (st.rawDb < floor + 3) floor = floor * 0.95 + st.rawDb * 0.05 else floor += 0.02
+                    if (st.rawDb > floor + 12) { if (loudFrom == 0L) { loudFrom = tNow; loudMax = st.rawDb } else loudMax = maxOf(loudMax, st.rawDb) }
+                    else if (loudFrom != 0L) {
+                        val dur = tNow - loudFrom
+                        if (dur >= 500 && dur <= 4000 && tNow - lastHitAt > 1500 && tNow - lastMissLog > 5000) {
+                            val (from, peak, fl) = Triple(loudFrom, loudMax, floor)
+                            main.postDelayed({
+                                if (lastHitAt < from) { lastMissLog = System.currentTimeMillis(); trace?.invoke("有人說話但沒聽到喚醒詞（%.1f 秒、最大 %.0f dB、背景 %.0f dB）".format(dur / 1000.0, peak, fl)) }
+                            }, 1500)
+                        }
+                        loudFrom = 0L
                     }
                     val now = System.currentTimeMillis()
                     if (now - secStart >= 1000 && nChunks > 0) {
@@ -178,7 +213,7 @@ class WakeListener(
             } catch (e: Exception) {
                 ui { log("離線語音錯誤：${e.message}") }
             } finally {
-                runCatching { rec.stop() }; rec.release(); stream.release(); levelDb = null
+                runCatching { rec.stop() }; rec.release(); stream.release(); estream?.release(); levelDb = null
                 // 自己結束的（麥克風出錯）：清掉並在 1 秒後重新開始聽；被 pause 停掉的不用
                 val me = Thread.currentThread()
                 synchronized(this@WakeListener) { if (worker === me) { worker = null; record = null } }
@@ -209,7 +244,7 @@ class WakeListener(
         if (Thread.currentThread() !== t) runCatching { t.join(1000) }
     }
 
-    fun close() { closed = true; pause(true); spotter?.release(); spotter = null }
+    fun close() { closed = true; pause(true); spotter?.release(); spotter = null; emergSpotter?.release(); emergSpotter = null }
 
     @Volatile private var lastFireAt = 0L
     /** 除錯紀錄：每次偵測到關鍵詞、為什麼略過（辨識紀錄打開時存到檔案）。 */

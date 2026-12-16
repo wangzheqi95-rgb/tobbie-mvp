@@ -48,7 +48,20 @@ object WakeWords {
         return lines.joinToString("/") to skipped
     }
 
-    /** 喚醒靈敏度：低＝比較不會誤叫醒、高＝遠處比較叫得到。threshold 越低越容易觸發，score 越高越容易觸發。 */
+    /**
+     * 分成兩組，各自用一個模型實例（同一段聲音餵兩份）：喚醒詞照設定的靈敏度（預設高），緊急詞固定「中」，
+     * 這樣喚醒詞可以放寬、緊急詞不會因此在看電視時誤觸發警報。
+     * （sherpa 單一關鍵詞的「:加分 #門檻」寫法在執行時傳進去實測沒有效果，所以用兩個實例。）
+     */
+    fun wakeOnly(wakeLabel: String, wakeTokens: String, known: Set<String>?): String? =
+        wakeTokens.takeIf { it.isNotBlank() && (known == null || it.split(" ").all { t -> t in known }) }?.let { "$it @${wakeLabel.replace(" ", "_")}" }
+    fun emergencyOnly(wakeLabel: String, known: Set<String>?): String =
+        EMERGENCY.filter { (k, v) -> k != wakeLabel && (known == null || v.split(" ").all { it in known }) }.map { (k, v) -> "$v @$k" }.joinToString("/")
+
+    /**
+     * 喚醒靈敏度：低＝比較不會誤叫醒、高＝遠處比較叫得到。threshold 越低越容易觸發，score 越高越容易觸發。
+     * 2026-12-16 用模型附的測試錄音加雜音實測：「高」在吵的時候抓到最多；再放寬（0.08／2.5）反而變少，所以沒有「最高」。
+     */
     data class Sensitivity(val threshold: Float, val score: Float)
     fun sensitivity(level: String): Sensitivity = when (level) {
         "high" -> Sensitivity(0.15f, 2.0f)

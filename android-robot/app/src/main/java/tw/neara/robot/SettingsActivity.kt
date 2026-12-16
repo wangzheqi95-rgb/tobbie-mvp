@@ -141,6 +141,11 @@ class SettingsActivity : AppCompatActivity() {
                         }.show()
                 }
             })
+            if (enrolled.isNotEmpty()) {
+                val opts = listOf("" to "自動（長輩有登記就跟長輩）") + enrolled.map { it to it } + listOf("-" to "不鎖定，跟最近的人")
+                spinner("只跟著這個人（近處認出臉就鎖定，之後靠衣服顏色跟著；約 1.5 公尺內才認得出臉）", opts.map { it.second },
+                    opts.indexOfFirst { it.first == prefs.followName }.coerceAtLeast(0)) { prefs.followName = opts[it].first }
+            }
             for (n in enrolled) col.addView(Button(this).apply {
                 text = "刪除「$n」的臉部資料"
                 setOnClickListener { FaceRecognizer.removeFromFile(this@SettingsActivity, n); Toast.makeText(this@SettingsActivity, "已刪除 $n", Toast.LENGTH_SHORT).show(); recreate() }
@@ -179,8 +184,8 @@ class SettingsActivity : AppCompatActivity() {
 
         title("對話與聲音")
         check("遠距離收音放大：叫名字時，遠處小聲的聲音先自動放大（最多 8 倍）再辨識", { prefs.wakeAgc }, { prefs.wakeAgc = it })
-        val levels = listOf("low" to "低（比較不會誤叫醒）", "mid" to "中（預設）", "high" to "高（遠處比較叫得到）")
-        spinner("喚醒靈敏度（叫名字的反應）", levels.map { it.second }, levels.indexOfFirst { it.first == prefs.wakeSensitivity }.coerceAtLeast(1)) { prefs.wakeSensitivity = levels[it].first }
+        val levels = listOf("low" to "低（比較不會誤叫醒）", "mid" to "中", "high" to "高（預設，遠處比較叫得到）")
+        spinner("喚醒靈敏度（只影響叫名字；救命等緊急詞固定「中」）", levels.map { it.second }, levels.indexOfFirst { it.first == prefs.wakeSensitivity }.coerceAtLeast(2)) { prefs.wakeSensitivity = levels[it].first }
         val sources = listOf("voice_recognition" to "語音辨識（預設）", "mic" to "一般麥克風", "unprocessed" to "原始收音（不經手機處理）")
         spinner("收音模式（遠處叫不到時可以換換看；下次開始聽時生效）", sources.map { it.second }, sources.indexOfFirst { it.first == prefs.micSource }.coerceAtLeast(0)) { prefs.micSource = sources[it].first }
         check("對話收音放大：聊天、跌倒詢問時，小聲的話先自動放大（最多 8 倍）再送給 AI", { prefs.liveAgc }, { prefs.liveAgc = it })

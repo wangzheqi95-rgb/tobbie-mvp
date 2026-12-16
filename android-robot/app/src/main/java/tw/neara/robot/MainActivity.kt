@@ -174,6 +174,20 @@ class MainActivity : AppCompatActivity(), CareUi {
         findViewById<Button>(R.id.btnTestFwd).setOnClickListener {
             log("測試：送出「前進 1 秒」"); care.cameraMoving(1000); lifecycleScope.launch { runCatching { care.chassis.forward(1000) }.onFailure { log("前進失敗：${it.message}") } }
         }
+        // 喚醒測試：60 秒內只數聽到幾次喚醒詞（不開始聊天），現場比較靈敏度、收音模式用
+        findViewById<Button>(R.id.btnWakeTest).setOnClickListener { b ->
+            if (wakeTestUntil > System.currentTimeMillis()) return@setOnClickListener
+            wakeTestCount = 0; wakeTestUntil = System.currentTimeMillis() + 60_000
+            log("喚醒測試開始（靈敏度：${prefs.wakeSensitivity}、收音：${prefs.micSource}）")
+            lifecycleScope.launch {
+                while (System.currentTimeMillis() < wakeTestUntil) {
+                    (b as Button).text = "喚醒測試中：聽到 $wakeTestCount 次（剩 ${(wakeTestUntil - System.currentTimeMillis()) / 1000} 秒）"
+                    delay(500)
+                }
+                (b as Button).text = "喚醒測試：上次聽到 $wakeTestCount 次（再按一次重測）"
+                log("喚醒測試結束：60 秒內聽到 $wakeTestCount 次（靈敏度：${prefs.wakeSensitivity}）")
+            }
+        }
         findViewById<Button>(R.id.btnTestBack).setOnClickListener {
             log("測試：送出「後退 1 秒」"); care.cameraMoving(1000); lifecycleScope.launch { runCatching { care.chassis.backward(1000) }.onFailure { log("後退失敗：${it.message}") } }
         }
@@ -341,6 +355,8 @@ class MainActivity : AppCompatActivity(), CareUi {
 
     // ---------------------------------------------------------------- 人臉辨識（家屬同意才啟動）
     private var faces: FaceRecognizer? = null
+    private var wakeTestUntil = 0L
+    private var wakeTestCount = 0
     private var wake: WakeListener? = null
 
     private suspend fun faceLoop() {
@@ -359,8 +375,8 @@ class MainActivity : AppCompatActivity(), CareUi {
             if (prefs.enrollName.isNotBlank()) { enroll(fr, prefs.enrollName); prefs.enrollName = ""; continue }
             if (fr.names.isEmpty() || care.state != tw.neara.core.CareState.MONITOR && care.state != tw.neara.core.CareState.CHAT) continue
             val bmp = analyzer?.lastBitmap ?: continue
-            val res = withContext(Dispatchers.Default) { runCatching { fr.recognize(bmp) }.getOrDefault(emptyList()) }
-            if (res.isNotEmpty()) care.onFaces(res)
+            val res = withContext(Dispatchers.Default) { runCatching { fr.recognizeAt(bmp) }.getOrDefault(emptyList()) }
+            if (res.isNotEmpty()) { care.onFaces(res.map { it.first }); care.onFacesAt(res, fr.names) }
         }
     }
 
@@ -400,7 +416,10 @@ class MainActivity : AppCompatActivity(), CareUi {
 
     /** 喚醒詞聆聽：遠距離收音放大、收音模式都看設定頁；辨識紀錄開著時每秒記一筆音量。 */
     private fun newWake() = WakeListener(this, prefs.wakeWord,
-        onWake = { runOnUiThread { care.onWakeWord() } },
+        onWake = { runOnUiThread {
+            if (wakeTestUntil > System.currentTimeMillis()) { wakeTestCount++; wakeHeard() } // 喚醒測試中：只數、叮一聲，不開始聊天
+            else care.onWakeWord()
+        } },
         onEmergency = { w -> runOnUiThread { care.onHeardEmergency(w) } },
         log = { log(it) },
         agcOn = { prefs.wakeAgc },

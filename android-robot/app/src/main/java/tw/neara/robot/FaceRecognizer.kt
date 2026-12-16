@@ -42,6 +42,18 @@ class FaceRecognizer(ctx: Context, private val prefs: Prefs) {
         }
     }
 
+    /** 認臉＋臉在畫面的位置（鼻尖，0–1）：給「只跟某一個人」對到骨架用。 */
+    fun recognizeAt(b: Bitmap): List<Triple<FaceMatch, Float, Float>> {
+        matcher.threshold = prefs.faceThreshold.toDouble()
+        val r = landmarker.detect(BitmapImageBuilder(b).build())
+        val aspect = b.width.toDouble() / b.height
+        return r.faceLandmarks().mapNotNull { lm ->
+            val pts = lm.map { Point3(it.x().toDouble(), it.y().toDouble(), it.z().toDouble()) }
+            val w = (pts[263].x - pts[33].x) * aspect
+            if (w < 0.04) null else Triple(matcher.match(FaceSignature.of(pts, aspect)), lm[1].x(), lm[1].y())
+        }
+    }
+
     fun recognize(b: Bitmap): List<FaceMatch> {
         matcher.threshold = prefs.faceThreshold.toDouble()
         return signatures(b).map { matcher.match(it) }

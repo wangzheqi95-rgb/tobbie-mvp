@@ -332,6 +332,29 @@ fun main(args: Array<String>) {
         check("會動確認：機器人自己在轉（畫面晃）不算", !moving.verified(5000, 0.12))
         check("會動確認：過了 10 秒沒再動就失效", walk.verified(5000, 0.12) && !walk.verified(16_000, 0.12))
     }
+    run {
+        fun px(r: Int, g: Int, b: Int, n: Int = 100) = IntArray(n) { (0xFF shl 24) or (r shl 16) or (g shl 8) or b }
+        val red = ColorSig(ColorSig.hist(px(200, 30, 30))!!, ColorSig.hist(px(20, 20, 20))!!)      // 紅上衣、黑褲
+        val red2 = ColorSig(ColorSig.hist(px(210, 40, 35) + px(120, 20, 20, 20))!!, ColorSig.hist(px(30, 30, 30))!!)
+        val blue = ColorSig(ColorSig.hist(px(30, 60, 200))!!, ColorSig.hist(px(20, 20, 20))!!)     // 藍上衣、黑褲
+        val white = ColorSig(ColorSig.hist(px(240, 240, 240))!!, ColorSig.hist(px(90, 90, 200))!!)
+        check("衣服顏色：同一件紅上衣很像", red.similarity(red2) > 0.8, "${red.similarity(red2)}")
+        check("衣服顏色：紅上衣跟藍上衣不像", red.similarity(blue) < 0.6, "${red.similarity(blue)}")
+        check("衣服顏色：完全不同很不像", red.similarity(white) < 0.2, "${red.similarity(white)}")
+        val lock = TargetLock()
+        check("鎖定：還沒鎖定不挑", lock.choose(listOf(TargetLock.Candidate(0.5, red)), 0) == null)
+        lock.lock("阿嬤", red, 0.3, 1000)
+        val pick = lock.choose(listOf(TargetLock.Candidate(0.2, blue), TargetLock.Candidate(0.4, red2), TargetLock.Candidate(0.7, white)), 1500)
+        check("鎖定：很多人裡挑衣服最像的", pick?.first == 1, "$pick")
+        check("鎖定：都不像就當沒看到", lock.choose(listOf(TargetLock.Candidate(0.4, blue), TargetLock.Candidate(0.6, white)), 2000) == null)
+        val twin = lock.choose(listOf(TargetLock.Candidate(0.95, red2), TargetLock.Candidate(0.45, red2)), 2100)
+        check("鎖定：兩個穿一樣的，挑位置接得上的", twin?.first == 1, "$twin")
+    }
+    check("喚醒詞單獨一組", WakeWords.wakeOnly("小安", WakeWords.DEFAULT_WAKE_TOKENS, null) == "x iǎo ān @小安")
+    check("喚醒詞換不出拼音回傳 null", WakeWords.wakeOnly("阿福", "", null) == null)
+    val em = WakeWords.emergencyOnly("小安", null)
+    check("緊急詞另一組：5 個、沒有小安和跌倒", em.split("/").size == 5 && "小安" !in em && "跌倒" !in em, em)
+    check("靈敏度預設是高", WakeWords.sensitivity("high").threshold < WakeWords.sensitivity("mid").threshold)
     check("韓文雜音不算中文", Replies.notChinese("위시"))
     check("日文假名不算中文", Replies.notChinese("ありがとう"))
     check("中文是中文", !Replies.notChinese("我沒事"))

@@ -34,6 +34,8 @@ import tw.neara.core.FollowServo
 import tw.neara.core.ServoConfig
 import tw.neara.core.Drive
 import tw.neara.core.MotionVerifier
+import tw.neara.core.TargetLock
+import tw.neara.core.ColorSig
 import tw.neara.core.VisionRow
 import tw.neara.core.Incident
 import tw.neara.core.Lines
@@ -107,6 +109,10 @@ class CareController(
     @Volatile private var searchTurning = false // 找人的轉動正在進行（看到人可以中斷）
     private var lastDriveAt = 0L
     private val motion = MotionVerifier()     // 遠處的人用「會動」確認是人
+    private val lock = TargetLock()           // 只跟某一個人：人臉鎖定＋衣服顏色
+    private var lastPoses: List<Pose> = emptyList()
+    private var lastLockLog = 0L
+    private var lockSim: Double? = null
     private var motionLogged = false
     private var lastNotPersonSnap = 0L
     @Volatile private var moving = false
@@ -219,7 +225,8 @@ class CareController(
         val person = poses.firstOrNull { measure(it, aspect, detector.cfg.minVisibility) != null } // 跟跌倒偵測同一個門檻（60%）
         tracker.update(person, aspect, t).forEach { onTrigger(it) }
         // 跟隨只跟「已確認是人」的對象（看得很清楚、比例像人、分割模型也確認過），避免對著東西轉
-        val target = if (detector.confirmed) followTarget(poses) else null
+        lastPoses = poses
+        val target = if (lock.active && prefs.followName != "-") lockedTarget(poses, aspect, t) else if (detector.confirmed) followTarget(poses) else null
         decision = ""; decisionMs = null; decisionSkip = ""
         // 畫面裡有像人的骨架（還沒確認是人）：找人時先停下等確認，不繼續轉
         val candidate = target == null && poses.any { p -> measure(p, aspect, detector.cfg.minVisibility) != null && PersonCheck.plausible(p, aspect, detector.cfg.minVisibility) }
@@ -801,6 +808,61 @@ class CareController(
     }
 
     /** 人臉辨識結果（每 1.5 秒）：記住認出的人；陌生人只在本機記錄，不拍照、不上傳。 */
+    /** 要跟的人：設定指定的、不然長輩（有登記的話）、不然第一位登記的人；"-"＝不鎖定。 */
+    private fun followWho(enrolled: List<String>): String? = when (val f = prefs.followName) {
+        "-" -> null
+        "" -> enrolled.firstOrNull { it == prefs.elderName } ?: enrolled.firstOrNull()
+        else -> f.takeIf { it in enrolled }
+    }
+
+    /** 認出臉（含位置）：是要跟的人，就鎖定臉所在的那個骨架，記下他的衣服顏色。 */
+    fun onFacesAt(res: List<Triple<FaceMatch, Float, Float>>, enrolled: List<String>) {
+        val who = followWho(enrolled) ?: run { if (lock.active) lock.clear(); return }
+        val hit = res.firstOrNull { it.first.name == who } ?: return
+        // 臉的位置（鼻尖）最靠近哪個骨架的鼻子
+        val pose = lastPoses.filter { it.size > 24 && it[0].visibility >= 0.3f }
+            .minByOrNull { kotlin.math.hypot((it[0].x - hit.second).toDouble(), (it[0].y - hit.third).toDouble()) }
+            ?.takeIf { kotlin.math.hypot((it[0].x - hit.second).toDouble(), (it[0].y - hit.third).toDouble()) < 0.12 } ?: return
+        val sig = colorsOf(pose) ?: return
+        val px = ((pose[23].x + pose[24].x) / 2.0)
+        val first = !lock.active || lock.name != who
+        lock.lock(who, sig, px, now())
+        if (first || now() - lastLockLog > 60_000) { lastLockLog = now(); ui.log("認出${who}，鎖定跟隨（記住衣服顏色）") }
+    }
+
+    /** 已鎖定：在所有骨架裡挑衣服最像、位置接得上的那個；都不像回傳 null（當作沒看到，照舊找人）。 */
+    private fun lockedTarget(poses: List<Pose>, aspect: Double, t: Long): Pose? {
+        val cands = poses.filter { measure(it, aspect, 0.3f) != null }
+        val pick = lock.choose(cands.map { p -> TargetLock.Candidate((p[23].x + p[24].x) / 2.0, colorsOf(p)) }, t)
+        lockSim = pick?.second
+        return pick?.let { cands[it.first] }
+    }
+
+    /** 骨架的衣服顏色：上衣（肩到髖）、褲子（髖到膝，看得到才算），各取 10×10 個點；畫面拿不到回傳 null。 */
+    private fun colorsOf(p: Pose): ColorSig? {
+        if (p.size < 27) return null
+        val b = snapshot() ?: return null
+        fun region(xs: List<Float>, y0: Float, y1: Float): IntArray? {
+            val x0 = xs.min(); val x1 = xs.max()
+            // 往內縮 20%，避開背景
+            val ix0 = x0 + (x1 - x0) * 0.2f; val ix1 = x1 - (x1 - x0) * 0.2f
+            val iy0 = y0 + (y1 - y0) * 0.15f; val iy1 = y1 - (y1 - y0) * 0.15f
+            if (ix1 - ix0 < 0.01f || iy1 - iy0 < 0.01f) return null
+            val out = ArrayList<Int>(100)
+            for (i in 0 until 10) for (j in 0 until 10) {
+                val x = ((ix0 + (ix1 - ix0) * (i + 0.5f) / 10) * b.width).toInt()
+                val y = ((iy0 + (iy1 - iy0) * (j + 0.5f) / 10) * b.height).toInt()
+                if (x in 0 until b.width && y in 0 until b.height) out += b.getPixel(x, y)
+            }
+            return out.toIntArray()
+        }
+        val sh = (p[11].y + p[12].y) / 2; val hp = (p[23].y + p[24].y) / 2
+        val upper = runCatching { region(listOf(p[11].x, p[12].x, p[23].x, p[24].x), sh, hp) }.getOrNull()?.let { ColorSig.hist(it) } ?: return null
+        val lower = if (p[25].visibility >= 0.5f && p[26].visibility >= 0.5f)
+            runCatching { region(listOf(p[23].x, p[24].x, p[25].x, p[26].x), hp, (p[25].y + p[26].y) / 2) }.getOrNull()?.let { ColorSig.hist(it) } else null
+        return ColorSig(upper, lower)
+    }
+
     fun onFaces(res: List<FaceMatch>) {
         val known = res.mapNotNull { it.name }
         if (known.isNotEmpty()) { recognized = known.first(); recognizedAt = now() }

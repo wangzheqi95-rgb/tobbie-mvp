@@ -15,7 +15,7 @@ class Prefs(ctx: Context) {
     var elderName: String by str("elderName", "阿嬤")
     var wakeWord: String by str("wakeWord", "小安")             // 叫它的名字才回應（離線辨識）
     var wakeAgc: Boolean by bool("wakeAgc", true)              // 遠距離收音放大（叫名字時小聲的聲音先放大，最多 8 倍）
-    var wakeSensitivity: String by str("wakeSensitivity", "mid") // 喚醒靈敏度：low／mid／high
+    var wakeSensitivity: String by str("wakeSensitivity", "high") // 喚醒靈敏度：low／mid／high
     var liveMic: String by str("liveMic", "call") // 對話收音模式：call 通話模式（有回音消除）／recognition 語音辨識模式（不削人聲、收得遠）
     var liveAgc: Boolean by bool("liveAgc", true) // 對話也做軟體放大（跟叫名字同一套）
     var micSource: String by str("micSource", "voice_recognition") // 收音模式：voice_recognition 語音辨識／mic 一般麥克風／unprocessed 原始收音
@@ -51,6 +51,7 @@ class Prefs(ctx: Context) {
     var faceConsent: Boolean by bool("faceConsent", false)      // 家屬在 App 同意人臉辨識（後端同步）
     var faceThreshold: Float by float("faceThreshold", 0.05f)  // 臉型差距小於這個才算認得（越小越嚴格）
     var peopleJson: String by str("people", "[]")              // 可以登記的名字（長輩＋家人，後端同步）
+    var followName: String by str("followName", "")            // 只跟這個人（人臉鎖定＋衣服顏色）：""＝自動（長輩有登記就跟長輩，否則第一位）；"-"＝不鎖定，跟最近的人
     var enrollName: String by str("enrollName", "")            // 設定頁按「登記人臉」後，回到表情臉要登記的人
     var city: String by str("city", "臺北市")                    // 所在縣市（問天氣用）
     var remindersJson: String by str("reminders", "[]")        // 提醒（吃藥、看醫生…），只存在這支手機
