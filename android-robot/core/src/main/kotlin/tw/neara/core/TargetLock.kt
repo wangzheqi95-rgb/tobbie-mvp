@@ -42,7 +42,8 @@ class ColorSig(val upper: DoubleArray, val lower: DoubleArray?) {
                 }
                 h[bin] += 1.0
             }
-            for (i in h.indices) h[i] /= pixels.size
+            val total = pixels.size.toDouble()
+            for (i in h.indices) h[i] = h[i] / total
             return h
         }
     }
