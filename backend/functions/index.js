@@ -66,7 +66,7 @@ async function geminiChat(name, history) {
 }
 
 /** FCM 推播：critical 用高優先度與「緊急」通知頻道（家屬 App 會建立 neara_critical 頻道）。 */
-async function sendPush(tokens, msg) {
+async function sendPush(tokens, msg, onDead) {
   const critical = msg.level === "critical";
   const res = await admin.messaging().sendEachForMulticast({
     tokens,
@@ -74,6 +74,11 @@ async function sendPush(tokens, msg) {
     data: Object.fromEntries(Object.entries(msg.data || {}).map(([k, v]) => [k, String(v)])),
     android: { priority: "high", notification: { channelId: critical ? "neara_critical" : msg.level === "call" ? "neara_call" : "neara_info", sound: "default" } },
     apns: { headers: { "apns-priority": "10" }, payload: { aps: { sound: critical ? { critical: 1, name: "default", volume: 1 } : "default" } } },
+  });
+  // 失效的代碼（App 被刪、舊裝置）回報給呼叫的人刪掉
+  if (onDead) res.responses.forEach((r, i) => {
+    const code = r.error && r.error.code;
+    if (code === "messaging/registration-token-not-registered" || code === "messaging/invalid-registration-token") onDead(tokens[i]);
   });
   return res.successCount;
 }
@@ -135,7 +140,8 @@ exports.ackIncident = callable(H.ackIncident);             // 「我來處理」
 exports.sendTestAlert = callable(H.sendTestAlert);
 exports.startVideoCall = callable(H.startVideoCall, { secrets: [AGORA_APP_ID, AGORA_APP_CERT] }); // 視訊通話
 exports.endVideoCall = callable(H.endVideoCall);
-exports.getFallStats = callable(H.getFallStats); // 家屬 App：本月跌倒原因統計
+exports.getFallStats = callable(H.getFallStats);
+exports.sendTestPush = callable(H.sendTestPush); // 家屬 App「傳送測試通知」 // 家屬 App：本月跌倒原因統計
 exports.answerRobotCall = callable(H.answerRobotCall, { secrets: [AGORA_APP_ID, AGORA_APP_CERT] }); // 接聽機器人打來的視訊
 exports.deleteMyAccount = callable((d, uid) => H.deleteMyAccount(d, uid)); // 上架要求：App 內刪除帳號         // 新手引導：測試警報（只發給自己）
 

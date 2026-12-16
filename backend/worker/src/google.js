@@ -87,7 +87,8 @@ export async function verifyIdToken(idToken, projectId, fetchFn = fetch, nowMs =
 
 // ---------------------------------------------------------------- 推播與帳號
 /** FCM HTTP v1 一次只能發一個 token，逐一發；回傳成功幾則。 */
-export async function fcmSend(env, messages, fetchFn = fetch) {
+/** onDead(token)：Google 說這個代碼已經失效（UNREGISTERED、代碼格式錯）時呼叫，讓呼叫的人刪掉它。 */
+export async function fcmSend(env, messages, fetchFn = fetch, onDead = null) {
   const sa = serviceAccount(env);
   const token = await accessToken(env, fetchFn);
   let ok = 0;
@@ -97,7 +98,10 @@ export async function fcmSend(env, messages, fetchFn = fetch) {
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ message }),
     });
-    if (r.ok) ok++; else console.warn("FCM 失敗", r.status, (await r.text()).slice(0, 300));
+    if (r.ok) { ok++; continue; }
+    const body = (await r.text()).slice(0, 300);
+    console.warn("FCM 失敗", r.status, body);
+    if (onDead && message.token && (r.status === 404 || /UNREGISTERED|registration token is not a valid/i.test(body))) onDead(message.token);
   }
   return ok;
 }

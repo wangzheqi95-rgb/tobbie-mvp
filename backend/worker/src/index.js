@@ -35,6 +35,7 @@ const APP_ACTIONS = {
   startVideoCall: H.startVideoCall,
   endVideoCall: H.endVideoCall,
   answerRobotCall: H.answerRobotCall,
+  sendTestPush: H.sendTestPush,
   getFallStats: H.getFallStats,
   deleteMyAccount: (d, uid) => H.deleteMyAccount(d, uid),
 };
@@ -55,7 +56,7 @@ export function makeDeps(env, fetchFn = fetch) {
     // 記住上次能用的模型，下次直接先試它（少一次失敗的來回，叫名字後回應比較快）
     liveToken: env.GEMINI_KEY ? async (setup) => { const t = await liveToken(env, setup, fetchFn); liveModelOk = setup.model.replace(/^models\//, ""); return t; } : null,
     liveModels: [...new Set([liveModelOk, env.LIVE_MODEL, ...A.LIVE_MODELS].filter(Boolean))],
-    sendPush: (tokens, msg) => sendPush(env, tokens, msg, fetchFn),
+    sendPush: (tokens, msg, onDead) => sendPush(env, tokens, msg, fetchFn, onDead),
     sendLine: (to, text) => sendLine(env, to, text, fetchFn),
     sendRobotPush: (token, data) => sendRobotPush(env, token, data, fetchFn),
     deleteAuthUser: (uid) => deleteAuthUser(env, uid, fetchFn),
@@ -128,7 +129,7 @@ async function geminiChat(env, name, history, fetchFn) {
 }
 
 /** 家屬推播：critical 用高優先度與「緊急」通知頻道（跟 Firebase 版一樣）。 */
-function sendPush(env, tokens, msg, fetchFn) {
+function sendPush(env, tokens, msg, fetchFn, onDead) {
   const critical = msg.level === "critical";
   const data = Object.fromEntries(Object.entries(msg.data || {}).map(([k, v]) => [k, String(v)]));
   return fcmSend(env, tokens.map((token) => ({
@@ -137,7 +138,7 @@ function sendPush(env, tokens, msg, fetchFn) {
     data,
     android: { priority: "HIGH", notification: { channel_id: critical ? "neara_critical" : msg.level === "call" ? "neara_call" : "neara_info", sound: "default" } },
     apns: { headers: { "apns-priority": "10" }, payload: { aps: { sound: critical ? { critical: 1, name: "default", volume: 1 } : "default" } } },
-  })), fetchFn);
+  })), fetchFn, onDead);
 }
 
 /** 叫醒機器人（視訊來電）：只帶資料、高優先，由機器人 App 自己響鈴。 */

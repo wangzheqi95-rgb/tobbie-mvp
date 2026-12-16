@@ -685,7 +685,12 @@ class MainActivity : AppCompatActivity(), CareUi {
                 if (r == null || !r.has("token")) {
                     log("打視訊給 $name 失敗：${cloud.lastError}")
                     endCall(notify = false)
-                    voice.speak(if (cloud.lastError?.contains("App") == true) "${name}還沒有裝家屬 App，我沒辦法打視訊給他。" else "現在打不過去，晚點再試試看好嗎？")
+                    val err = cloud.lastError ?: ""
+                    voice.speak(when {
+                        err.contains("收不到通知") -> "${name}的家屬 App 現在收不到通知，我沒辦法打視訊給他。請家人打開 App 檢查通知。"
+                        err.contains("App") -> "${name}還沒有裝家屬 App，我沒辦法打視訊給他。"
+                        else -> "現在打不過去，晚點再試試看好嗎？"
+                    })
                     return@launch
                 }
                 val id = r.getString("callId")

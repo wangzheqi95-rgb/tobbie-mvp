@@ -368,6 +368,21 @@ test("跌倒原因：骨架線索＋畫面交給 AI → 存推測（圖片不存
   assert.equal(FC.monthlyStats([{ id: "a", start: FC.taipeiMonthStart(d.now()) - 1, cause: { category: "trip" } }], d.now()).total, 0);
 });
 
+test("失效的推播代碼會被刪掉；全部失效時機器人打視訊直接說收不到；測試通知回報送到幾支", async () => {
+  const { f, d, devId, auth } = await setup();
+  await d.db.collection("users").doc("mei").set({ fcmTokens: ["dead-sim", "tok-mei"] }, { merge: true });
+  const t = await H.sendTestPush(d, "mei");
+  assert.deepEqual([t.tokens, t.push, t.dead], [2, 1, 1]);
+  assert.deepEqual(f.store.docs.get("users/mei").fcmTokens, ["tok-mei"]);
+  await assert.rejects(H.sendTestPush(d, "mei"), /一分鐘/);
+  // 只剩失效的代碼：打視訊直接回「收不到通知」，代碼也被清掉
+  await d.db.collection("users").doc("mei").set({ fcmTokens: ["dead-old"] }, { merge: true });
+  await assert.rejects(H.route(d, req("POST", "/api/device/calls/outgoing", { to: "mei" }, auth)), /收不到通知/);
+  assert.deepEqual(f.store.docs.get("users/mei").fcmTokens, []);
+  // 沒有代碼了：之後判斷成沒裝 App
+  await assert.rejects(H.route(d, req("POST", "/api/device/calls/outgoing", { to: "mei" }, auth)), /還沒有裝家屬 App/);
+});
+
 test("活動辨識：心跳帶現在的活動、每小時摘要存成一天一份、關心通知 6 小時內只發一次", async () => {
   const { f, d, devId, auth } = await setup();
   const now = d.now();

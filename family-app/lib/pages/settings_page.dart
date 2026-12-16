@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../notifications.dart';
 import '../util.dart';
 
 /// 「我的」：綁定 LINE（手機沒開 App 也收得到警報）、服務條款與隱私權政策、登出、刪除帳號。
@@ -57,6 +58,28 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  /// 重新存一次推播代碼，再請後端只發給自己一則測試通知，顯示送到幾支手機。
+  Future<void> _testPush() async {
+    setState(() => _busy = true);
+    try {
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (uid != null) await Notifications.registerToken(uid);
+      final r = Map<String, dynamic>.from((await functions.httpsCallable('sendTestPush').call()).data as Map);
+      if (!mounted) return;
+      final tokens = r['tokens'] ?? 0, push = r['push'] ?? 0, dead = r['dead'] ?? 0, line = r['line'] ?? 0;
+      await showDialog(context: context, builder: (_) => AlertDialog(
+        title: const Text('測試通知'),
+        content: Text('推播：送到 $tokens 支手機，成功 $push 支${dead > 0 ? '（$dead 個舊的已失效，已刪掉）' : ''}\nLINE：$line 則\n\n'
+            '${push > 0 ? '幾秒內這支手機應該會跳出「測試通知」。沒跳出來，代表這支手機收不到，請檢查通知權限。' : '一支都沒送到：這支手機的家屬 App 收不到通知，機器人也沒辦法打視訊給你。'}'),
+        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('好'))],
+      ));
+    } catch (e) {
+      if (mounted) toast(context, '測試失敗：${errText(e)}');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final user = FirebaseAuth.instance.currentUser;
@@ -64,6 +87,18 @@ class _SettingsPageState extends State<SettingsPage> {
       appBar: AppBar(title: const Text('我的')),
       body: ListView(padding: const EdgeInsets.all(16), children: [
         Text('帳號：${user?.email ?? ''}'),
+        const SizedBox(height: 16),
+        // 這支手機收不收得到通知（機器人打視訊、警報都靠它）
+        ValueListenableBuilder<String>(
+          valueListenable: Notifications.status,
+          builder: (_, s, __) => ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(s == '可以接收' ? Icons.notifications_active : Icons.notifications_off, color: s == '可以接收' ? okGreen : alertRed),
+            title: const Text('通知狀態'),
+            subtitle: Text(s),
+          ),
+        ),
+        OutlinedButton(onPressed: _busy ? null : _testPush, child: const Text('傳送測試通知')),
         const SizedBox(height: 24),
         Text('用 LINE 接收警報', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 8),

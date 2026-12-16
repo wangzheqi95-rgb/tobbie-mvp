@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
@@ -60,17 +63,40 @@ class Notifications {
     } catch (_) {}
   }
 
+  /// 這支手機收不收得到推播（「我的」頁面顯示）。
+  static final status = ValueNotifier<String>('檢查中…');
+  static StreamSubscription<String>? _refresh;
+
+  /// 把這支手機的推播代碼存到 users/{uid}.fcmTokens（後端靠它送通知、機器人打視訊）。
+  /// iPhone 要先拿到 Apple 的推播編號（APNs）才拿得到推播代碼：太早拿會失敗，所以最多等 10 秒。
   static Future<void> registerToken(String uid) async {
     try {
+      final s = await FirebaseMessaging.instance.getNotificationSettings();
+      if (s.authorizationStatus == AuthorizationStatus.denied) {
+        status.value = '收不到：通知被關掉了（到手機「設定 → 通知 → Neara 家屬」打開）';
+        return;
+      }
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        String? apns;
+        for (var i = 0; i < 10 && apns == null; i++) {
+          apns = await FirebaseMessaging.instance.getAPNSToken();
+          if (apns == null) await Future.delayed(const Duration(seconds: 1));
+        }
+        if (apns == null) { status.value = '收不到：拿不到 Apple 推播編號（APNs），請確認通知已允許，再重開 App'; return; }
+      }
       final t = await FirebaseMessaging.instance.getToken();
-      if (t == null) return;
-      await FirebaseFirestore.instance.collection('users').doc(uid).set({
-        'fcmTokens': FieldValue.arrayUnion([t]),
-      }, SetOptions(merge: true));
-    } catch (_) {
-      // 推播權限被拒或網路問題：App 仍可正常使用，只是收不到推播
+      if (t == null) { status.value = '收不到：拿不到推播代碼'; return; }
+      await _save(uid, t);
+      status.value = '可以接收';
+      _refresh ??= FirebaseMessaging.instance.onTokenRefresh.listen((nt) => _save(uid, nt)); // 代碼更新時自動存
+    } catch (e) {
+      status.value = '收不到：$e';
     }
   }
+
+  static Future<void> _save(String uid, String t) => FirebaseFirestore.instance.collection('users').doc(uid).set({
+        'fcmTokens': FieldValue.arrayUnion([t]),
+      }, SetOptions(merge: true));
 
   /// 通知帶的資料 → 點下去要打開哪一頁：「call|機器人|電話|長輩名字」或「機器人|事件」。
   static String _payloadOf(Map<String, dynamic> d) => d['type'] == 'call'

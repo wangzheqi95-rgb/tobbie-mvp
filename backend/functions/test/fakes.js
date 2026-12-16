@@ -39,7 +39,8 @@ function fakeDeps(start = 1_700_000_000_000) {
       db: { collection: (n) => new Col(store, n) },
       now: () => t,
       chat: async (name, history) => `${name}好～（收到 ${history.length} 則）`,
-      sendPush: async (tokens, msg) => { sent.push.push({ tokens, msg }); return tokens.length; },
+      // 「dead-」開頭的推播代碼模擬已失效（Google 回報 UNREGISTERED）
+      sendPush: async (tokens, msg, onDead) => { sent.push.push({ tokens, msg }); const dead = tokens.filter((t) => t.startsWith("dead-")); if (onDead) dead.forEach(onDead); return tokens.length - dead.length; },
       sendLine: async (to, text) => { sent.line.push({ to, text }); },
       deleteAuthUser: async (uid) => { sent.deletedAuth.push(uid); },
       sendRobotPush: async (token, data) => { sent.robot = [...(sent.robot || []), { token, data }]; return true; },

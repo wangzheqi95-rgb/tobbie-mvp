@@ -776,7 +776,13 @@ async function robotStartCall(deps, dev, body) {
   const channel = `neara-${dev.ref.id}-${now}`.slice(0, 64);
   const ref = dev.ref.collection("calls").doc();
   await ref.set({ direction: "out", to, toName, fromName: elder, channel, status: "ringing", createdAt: now, expiresAt: now + C.CALL_RING_MS });
-  const push = await deps.sendPush(tokens, { level: "call", title: `${elder}打視訊給你`, body: "點這裡打開 App 接聽", data: { type: "call", deviceId: dev.ref.id, callId: ref.id, elderName: elder } });
+  const dead = [];
+  const push = await deps.sendPush(tokens, { level: "call", title: `${elder}打視訊給你`, body: "點這裡打開 App 接聽", data: { type: "call", deviceId: dev.ref.id, callId: ref.id, elderName: elder } }, (t) => dead.push(t));
+  await dropDeadTokens(deps, dead, new Map(dead.map((t) => [t, to])));
+  if (!push) {
+    await ref.set({ status: "missed", endedAt: deps.now() }, { merge: true });
+    throw new HttpError(409, "這位家人的家屬 App 現在收不到通知（請打開 App，在「我的」按「傳送測試通知」檢查）");
+  }
   return { callId: ref.id, appId: ag.appId, channel, uid: C.ROBOT_UID, token: C.agoraToken(ag.appId, ag.cert, channel, C.ROBOT_UID), toName, pushed: push };
 }
 
@@ -910,16 +916,42 @@ async function lineWebhook(deps, events) {
 // ------------------------------------------------------------------ 通知
 /** 發給一群使用者（推播＋LINE），回傳各發了幾則。 */
 async function notifyUsers(deps, uids, msg, data) {
-  const tokens = [], lines = [];
+  const tokens = [], lines = [], owner = new Map();
   for (const uid of [...new Set(uids)]) {
     const u = await deps.db.collection("users").doc(uid).get();
     if (!u.exists) continue;
-    tokens.push(...(u.data().fcmTokens || []));
+    for (const t of u.data().fcmTokens || []) { tokens.push(t); owner.set(t, uid); }
     if (u.data().lineUserId) lines.push(u.data().lineUserId);
   }
-  const push = tokens.length ? await deps.sendPush(tokens, { ...msg, data: { ...data, level: msg.level } }) : 0;
+  const dead = [];
+  const push = tokens.length ? await deps.sendPush(tokens, { ...msg, data: { ...data, level: msg.level } }, (t) => dead.push(t)) : 0;
+  await dropDeadTokens(deps, dead, owner);
   for (const l of lines) await deps.sendLine(l, `${msg.title}\n${msg.body}`);
-  return { users: [...new Set(uids)].length, push, line: lines.length, tokens: tokens.length };
+  return { users: [...new Set(uids)].length, push, line: lines.length, tokens: tokens.length, dead: dead.length };
+}
+
+/**
+ * Google 回報「這個推播代碼已經失效」（App 被刪、模擬器、重裝前的舊代碼）：從使用者資料刪掉，
+ * 「有沒有裝家屬 App」的判斷才會準。owner：代碼 → 使用者。
+ */
+async function dropDeadTokens(deps, dead, owner) {
+  const byUser = new Map();
+  for (const t of dead) { const uid = owner.get(t); if (uid) byUser.set(uid, [...(byUser.get(uid) || []), t]); }
+  for (const [uid, ts] of byUser) {
+    const ref = deps.db.collection("users").doc(uid);
+    const u = await ref.get();
+    if (!u.exists) continue;
+    await ref.set({ fcmTokens: (u.data().fcmTokens || []).filter((t) => !ts.includes(t)) }, { merge: true });
+  }
+}
+
+/** 家屬 App「傳送測試通知」：只發給自己，回傳送到幾支手機、成功幾支、LINE 幾則（1 分鐘一次）。 */
+async function sendTestPush(deps, uid) {
+  const user = await userOf(deps, uid);
+  if (user.lastTestPushAt && deps.now() - user.lastTestPushAt < 60 * 1000) throw new HttpError(429, "請稍等一分鐘再試");
+  await deps.db.collection("users").doc(uid).set({ lastTestPushAt: deps.now() }, { merge: true });
+  const r = await notifyUsers(deps, [uid], { level: "info", title: "測試通知", body: "看到這則，代表機器人打視訊、警報都能通知到這支手機。" }, { test: "1" });
+  return { ok: true, tokens: r.tokens, push: r.push, dead: r.dead, line: r.line };
 }
 
 /** 守護中心值班人員（role = guardian）。 */
@@ -1059,5 +1091,5 @@ module.exports = {
   liveSession, liveTool, liveLog, LIVE_WS_URL, postIncidentUpdate, postFallCause, getFallStats,
   postReminders, updateReminders, applyReminderOps, getAiRules, updateAiRules, aiRulesOf,
   bindDevice, resolveIncident, updateDeviceConfig, createLineLinkCode, lineWebhook, onIncidentWritten, purgeExpired,
-  startVideoCall, endVideoCall, robotCall, robotStartCall, answerRobotCall, deleteMyAccount, sendTestAlert, postHealth, createInviteCode, updateGuardians, updateMyProfile, ackIncident, escalateDue, notifyOffline, dailySummary, notifyUsers,
+  startVideoCall, endVideoCall, robotCall, robotStartCall, answerRobotCall, sendTestPush, deleteMyAccount, sendTestAlert, postHealth, createInviteCode, updateGuardians, updateMyProfile, ackIncident, escalateDue, notifyOffline, dailySummary, notifyUsers,
 };
