@@ -16,6 +16,8 @@ class Prefs(ctx: Context) {
     var wakeWord: String by str("wakeWord", "小安")             // 叫它的名字才回應（離線辨識）
     var wakeAgc: Boolean by bool("wakeAgc", true)              // 遠距離收音放大（叫名字時小聲的聲音先放大，最多 8 倍）
     var wakeSensitivity: String by str("wakeSensitivity", "mid") // 喚醒靈敏度：low／mid／high
+    var liveMic: String by str("liveMic", "call") // 對話收音模式：call 通話模式（有回音消除）／recognition 語音辨識模式（不削人聲、收得遠）
+    var liveAgc: Boolean by bool("liveAgc", true) // 對話也做軟體放大（跟叫名字同一套）
     var micSource: String by str("micSource", "voice_recognition") // 收音模式：voice_recognition 語音辨識／mic 一般麥克風／unprocessed 原始收音
     var chatMode: String by str("chatMode", "live")             // 聊天方式：live 即時語音（可打斷）／classic 一句一句（舊的）
     var liveVoice: String by str("liveVoice", "Aoede")          // 即時語音的聲音（Aoede 輕快女聲／Kore 穩重女聲／Charon 沉穩男聲）

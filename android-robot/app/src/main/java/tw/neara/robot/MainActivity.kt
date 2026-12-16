@@ -146,7 +146,10 @@ class MainActivity : AppCompatActivity(), CareUi {
         voice.onSpeaking = { face.talking = it }
         cloud = Cloud(prefs, filesDir)
         care = CareController(lifecycleScope, prefs, voice, cloud, this, HealthSync(this, prefs)) { analyzer?.lastBitmap }
-        care.liveFactory = { info, ev -> LiveChat(this, info, ev) }
+        care.liveFactory = { info, ev ->
+            LiveChat(this, info, ev, LiveChat.Mic(recognition = prefs.liveMic == "recognition", agc = prefs.liveAgc,
+                meter = { row -> care.vision?.recordWake(row) }))
+        }
         // 確認「是不是人」的分割模型（背景載入，載不到就照舊只用骨架）
         lifecycleScope.launch(Dispatchers.Default) {
             val seg = PersonSegmenter.create(this@MainActivity)

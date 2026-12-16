@@ -42,7 +42,16 @@ import java.util.concurrent.TimeUnit
  *
  * 只負責連線和聲音；聽到什麼、要做什麼由 [Events] 交給 CareController 決定。
  */
-class LiveChat(private val ctx: Context, private val info: Cloud.LiveInfo, private val events: Events) {
+class LiveChat(private val ctx: Context, private val info: Cloud.LiveInfo, private val events: Events, private val mic: Mic = Mic()) {
+
+    /**
+     * 對話收音設定。
+     *  - recognition＝false：通話模式（VOICE_COMMUNICATION＋回音消除），可以插話，但這支小米降噪很強，遠處人聲可能被削掉
+     *  - recognition＝true：語音辨識模式（VOICE_RECOGNITION，不削人聲）；沒有回音消除，機器人說話時送靜音上去，免得 AI 聽到自己
+     *  - agc：小聲就放大（最多 8 倍）；機器人說話時不放大，避免把殘留的回音也放大
+     *  - meter：每秒一筆音量（辨識紀錄打開時記到 wake.csv，heard 欄寫「對話」）
+     */
+    data class Mic(val recognition: Boolean = false, val agc: Boolean = true, val meter: ((tw.neara.core.WakeRow) -> Unit)? = null)
 
     interface Events {
         /** 一輪對話結束：長輩說的（逐字稿）和機器人說的。 */
@@ -209,18 +218,38 @@ class LiveChat(private val ctx: Context, private val info: Cloud.LiveInfo, priva
         Thread({
             val inMin = AudioRecord.getMinBufferSize(IN_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             val rec = runCatching {
-                AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, IN_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(inMin, CHUNK * 4))
+                val src = if (mic.recognition) MediaRecorder.AudioSource.VOICE_RECOGNITION else MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                AudioRecord(src, IN_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(inMin, CHUNK * 4))
             }.getOrNull()
             if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) { close("麥克風打不開"); return@Thread }
-            val aec = if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true } else null
-            val ns = if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true } else null
-            Log.i(CareController.TAG, "即時語音：回音消除${if (aec != null) "有" else "沒有（這支手機不支援，機器人可能會被自己的聲音打斷）"}")
+            val aec = if (!mic.recognition && AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true } else null
+            val ns = if (!mic.recognition && NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true } else null
+            Log.i(CareController.TAG, if (mic.recognition) "即時語音：語音辨識模式收音（沒有回音消除）" else "即時語音：回音消除${if (aec != null) "有" else "沒有（這支手機不支援，機器人可能會被自己的聲音打斷）"}")
+            val samples = ShortArray(CHUNK / 2)
             val buf = ByteArray(CHUNK)
+            val agc = tw.neara.core.AutoGain()
+            val srcName = if (mic.recognition) "live_recognition" else "live_call"
+            var secStart = System.currentTimeMillis(); var secRaw = 0.0; var secOut = 0.0; var secGain = 0.0; var nChunks = 0
             rec.startRecording()
             try {
                 while (micOn) {
-                    val n = rec.read(buf, 0, buf.size)
-                    if (n <= 0) continue
+                    val ns2 = rec.read(samples, 0, samples.size)
+                    if (ns2 <= 0) continue
+                    val talking = speaking
+                    val st = agc.process(samples, ns2, mic.agc && !talking)
+                    secRaw += st.rawDb; secOut += st.outDb; secGain += st.gain; nChunks++
+                    val now = System.currentTimeMillis()
+                    if (now - secStart >= 1000 && nChunks > 0) {
+                        mic.meter?.invoke(tw.neara.core.WakeRow(now, secRaw / nChunks, secGain / nChunks, secOut / nChunks, if (talking) "對話（機器人說話中）" else "對話", srcName, mic.agc))
+                        secStart = now; secRaw = 0.0; secOut = 0.0; secGain = 0.0; nChunks = 0
+                    }
+                    // 語音辨識模式沒有回音消除：機器人說話時送靜音，免得 AI 把自己的聲音當成長輩在說話
+                    val silent = mic.recognition && talking
+                    for (i in 0 until ns2) {
+                        val v = if (silent) 0 else samples[i].toInt()
+                        buf[i * 2] = (v and 0xFF).toByte(); buf[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
+                    }
+                    val n = ns2 * 2
                     val b64 = Base64.encodeToString(buf, 0, n, Base64.NO_WRAP)
                     send(JSONObject().put("realtimeInput", JSONObject().put("audio",
                         JSONObject().put("data", b64).put("mimeType", "audio/pcm;rate=$IN_RATE"))))

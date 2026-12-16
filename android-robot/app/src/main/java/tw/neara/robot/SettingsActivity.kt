@@ -183,6 +183,9 @@ class SettingsActivity : AppCompatActivity() {
         spinner("喚醒靈敏度（叫名字的反應）", levels.map { it.second }, levels.indexOfFirst { it.first == prefs.wakeSensitivity }.coerceAtLeast(1)) { prefs.wakeSensitivity = levels[it].first }
         val sources = listOf("voice_recognition" to "語音辨識（預設）", "mic" to "一般麥克風", "unprocessed" to "原始收音（不經手機處理）")
         spinner("收音模式（遠處叫不到時可以換換看；下次開始聽時生效）", sources.map { it.second }, sources.indexOfFirst { it.first == prefs.micSource }.coerceAtLeast(0)) { prefs.micSource = sources[it].first }
+        check("對話收音放大：聊天、跌倒詢問時，小聲的話先自動放大（最多 8 倍）再送給 AI", { prefs.liveAgc }, { prefs.liveAgc = it })
+        val liveMics = listOf("call" to "通話模式（預設：有回音消除，可以插話）", "recognition" to "語音辨識模式（收得比較遠；機器人說話時不能插話）")
+        spinner("對話收音模式（聽不清楚時可以換換看；下次對話生效）", liveMics.map { it.second }, liveMics.indexOfFirst { it.first == prefs.liveMic }.coerceAtLeast(0)) { prefs.liveMic = liveMics[it].first }
         num("語速（0.6–1.2）", { prefs.speechRate }, { prefs.speechRate = (it.toFloatOrNull() ?: 0.9f).coerceIn(0.6f, 1.2f) })
         num("音調（0.8–1.5）", { prefs.speechPitch }, { prefs.speechPitch = (it.toFloatOrNull() ?: 1.1f).coerceIn(0.8f, 1.5f) })
         text("Gemini 金鑰（只在沒有雲端後端時使用）", { prefs.geminiKey }, { prefs.geminiKey = it }, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
