@@ -191,6 +191,7 @@ class WakeListener(
 
     /** true：讓出麥克風（機器人說話、聊天、視訊時）；false：繼續待命。 */
     fun pause(p: Boolean) {
+        if (p != paused) trace?.invoke(if (p) "離線語音暫停（讓出麥克風）" else "離線語音恢復待命")
         paused = p
         if (p) stopWorker() else listen()
     }
@@ -211,16 +212,19 @@ class WakeListener(
     fun close() { closed = true; pause(true); spotter?.release(); spotter = null }
 
     @Volatile private var lastFireAt = 0L
+    /** 除錯紀錄：每次偵測到關鍵詞、為什麼略過（辨識紀錄打開時存到檔案）。 */
+    @Volatile var trace: ((String) -> Unit)? = null
 
     /** 模型偵測到一個關鍵詞（label＝「@」後面的字，例如「小安」「救命」）。 */
     private fun handle(label: String) {
-        if (paused) return
+        if (paused) { trace?.invoke("離線語音偵測到「$label」，但正在讓出麥克風，略過"); return }
         val now = System.currentTimeMillis()
         // 除錯用：記下偵測到什麼（只在這支手機的日誌，不上傳）。只會是喚醒詞或緊急詞，不會有其他對話內容
         android.util.Log.i(CareController.TAG, "離線語音偵測到：$label")
         heardThisSec = label
-        if (now - lastFireAt < 3000) return // 3 秒內只算一次
+        if (now - lastFireAt < 3000) { trace?.invoke("離線語音偵測到「$label」（3 秒內重複，略過）"); return } // 3 秒內只算一次
         lastFireAt = now
+        trace?.invoke("離線語音偵測到「$label」")
         if (label in WakeWords.EMERGENCY.keys) ui { onEmergency(label) } else ui { if (!paused) onWake() }
     }
 }

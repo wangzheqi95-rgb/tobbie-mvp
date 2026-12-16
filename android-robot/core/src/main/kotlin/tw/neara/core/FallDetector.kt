@@ -37,13 +37,21 @@ sealed class Observation {
     data class Fall(val px: Double, val reason: FallReason) : Observation()
 }
 
-enum class FallReason(val label: String) {
+enum class FallReason(val label: String, val byElder: Boolean = false) {
     LYING("偵測到疑似跌倒"),
     VANISH("長者往下掉後消失在畫面中"),
-    CHAT("聊天中提到緊急狀況"),
+    CHAT("聊天中提到緊急狀況", byElder = true),
     RADAR("毫米波雷達偵測到跌倒"),
-    BUTTON("長輩按下「我需要幫忙」"),
+    BUTTON("長輩按下「我需要幫忙」", byElder = true),
     TEST("（測試）模擬跌倒"),
+    ;
+
+    /**
+     * 這個事件要不要當成測試（照樣記錄，但不通知家人、不自動撥號）：
+     *  - 維護面板的「模擬跌倒」一律是測試
+     *  - 暫停底盤時，鏡頭／雷達自動偵測的跌倒是測試；長輩自己求救（按鈕、喊救命、聊天說要幫忙）照常通知
+     */
+    fun isTest(chassisPaused: Boolean): Boolean = this == TEST || (chassisPaused && !byElder)
 }
 
 /** 量一個姿勢的軀幹角度（肩膀中點 → 髖部中點 與垂直線的夾角）。 */

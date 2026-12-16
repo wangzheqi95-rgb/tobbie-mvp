@@ -20,6 +20,19 @@ enum class Answer { OK, HELP, NONE }
 
 /** 長者回答的判讀（規則式，本機執行，不交給 AI；對應提案 4.5「回應分類」）。 */
 object Replies {
+    /**
+     * 語音轉文字的結果「不是中文」：有韓文或日文假名、而且一個中文字都沒有（雜音常被聽成韓文，例如「위시」）。
+     * 這種結果當成沒聽清楚，不拿來判斷長輩說了什麼。英文、數字不算（長輩可能說 OK）。
+     */
+    fun notChinese(text: String): Boolean {
+        var foreign = 0; var han = 0
+        for (c in text) when (c) {
+            in '\uAC00'..'\uD7AF', in '\u1100'..'\u11FF', in '\u3130'..'\u318F', in '\u3040'..'\u30FF' -> foreign++
+            in '\u4E00'..'\u9FFF', in '\u3400'..'\u4DBF' -> han++
+        }
+        return foreign > 0 && han == 0
+    }
+
     // 「您還好嗎？是不是跌倒了？」一般人會回「沒有」「好」「沒跌倒」，這些都要認得
     val OK_WORDS = listOf("沒事", "我很好", "還好", "不用", "沒關係", "我沒事", "OK", "ok", "好得很",
         "沒有", "沒跌倒", "沒怎樣", "很好", "好", "不用擔心", "我在這", "不痛", "沒痛", "可以")

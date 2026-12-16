@@ -346,7 +346,7 @@ class CareController(
         val t = now()
         val inc = Incident(Incident.newId(prefs.deviceId, t), prefs.deviceId, reason, t,
             detector.lastWellMs.takeIf { it > 0 }, prefs.profile, chassis.name, frameW, frameH, ring.snapshot())
-        inc.test = prefs.chassisPaused || reason == FallReason.TEST // 暫停中或模擬跌倒：照樣記錄，不通知家人
+        inc.test = reason.isTest(prefs.chassisPaused) // 模擬跌倒、暫停中鏡頭偵測的跌倒：照樣記錄，不通知家人；長輩自己求救一律通知
         val jpeg = withContext(Dispatchers.Default) { snapshot()?.let { jpegOf(it) } }
         incident = inc; collecting += inc
         cloud.saveIncident(inc, jpeg, isNew = true)
@@ -569,7 +569,8 @@ class CareController(
 
     /** 離線聽到「小安」：開始聊天（第一句改成「我在！」）。 */
     fun onWakeWord() {
-        if (state == CareState.CHAT || inCall) return
+        if (state == CareState.CHAT || inCall) { ui.log("聽到喚醒詞，但${if (inCall) "通話中" else "已經在聊天"}，不另外開始"); return }
+        if (state !in setOf(CareState.MONITOR, CareState.COOLDOWN)) { ui.log("聽到喚醒詞，但現在是「${state.label}」，先不聊天"); return }
         ui.wakeHeard() // 馬上「叮」一聲，讓長輩知道聽到了（即時語音連線要幾秒）
         if (state == CareState.COOLDOWN) setState(CareState.MONITOR)
         startChat("叫了名字", "我在！${name}，怎麼了？")
@@ -585,7 +586,7 @@ class CareController(
     }
 
     fun startChat(reason: String, opening: String? = null) {
-        if (state != CareState.MONITOR || inCall) return
+        if (state != CareState.MONITOR || inCall) { ui.log("沒有開始聊天（$reason）：現在是「${state.label}」${if (inCall) "、通話中" else ""}"); return }
         chatJob = scope.launch {
             setState(CareState.CHAT)
             lastChatAt = now()
@@ -725,7 +726,7 @@ class CareController(
                 }
                 when (ev) {
                     is LiveEv.Turn -> {
-                        if (ev.user.isNotBlank()) { lastTalkAt = t; ui.log("$name：${ev.user}") }
+                        if (ev.user.isNotBlank()) { lastTalkAt = t; ui.log("$name：${ev.user}" + if (Replies.notChinese(ev.user)) "（聽不清楚，轉成了非中文）" else "") }
                         if (ev.reply.isNotBlank()) ui.bubble(ev.reply)
                         val tool = lastTool; lastTool = null
                         scope.launch { cloud.liveLog(ev.user, ev.reply, tool) }
@@ -826,7 +827,10 @@ class CareController(
                 when (ev) {
                     is LiveEv.Turn -> {
                         if (ev.reply.isNotBlank()) { ui.bubble(ev.reply); inc.say("機器人", ev.reply, now()) }
-                        if (ev.user.isNotBlank()) { inc.say(name, ev.user, now()); ui.log("$name：${ev.user}") }
+                        if (ev.user.isNotBlank()) {
+                            val mark = if (Replies.notChinese(ev.user)) "（聽不清楚，轉成了非中文，不採用）" else ""
+                            inc.say(name, ev.user + mark, now()); ui.log("$name：${ev.user}$mark")
+                        }
                     }
                     is LiveEv.Tool -> {
                         if (ev.name != "report_status") { ev.reply.complete("這個功能現在不能用。"); continue }
@@ -834,6 +838,7 @@ class CareController(
                         val said = ev.args.optString("said")
                         // 規則再檢查一次：AI 說沒事，但長輩的話裡有求救詞 → 不算沒事
                         val answer = when {
+                            Replies.notChinese(said) -> Answer.NONE // 雜音被聽成韓文之類：當沒聽清楚
                             status == "help" -> Answer.HELP
                             status == "ok" && Replies.classify(said) == Answer.HELP -> Answer.HELP
                             status == "ok" -> Answer.OK

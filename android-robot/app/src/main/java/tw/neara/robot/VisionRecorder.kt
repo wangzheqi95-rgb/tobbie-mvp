@@ -18,6 +18,7 @@ import java.util.concurrent.Executors
  *  - 每秒最多 5 筆數字 → vision-YYYY-MM-DD.csv
  *  - 「確認是人」改變、開始找人時，存一張寬 320 的小圖（畫上骨架）→ vision-YYYY-MM-DD-HHMMSS-事件.jpg
  *  - 喚醒詞收音音量每秒一筆 → vision-YYYY-MM-DD-wake.csv
+ *  - 維護面板上那種一行一行的狀態（聽到小安、開始聊天、長輩說了什麼、警報…）→ vision-YYYY-MM-DD-app.log
  *  - 只留最近 3 天
  * 檔案在 /sdcard/Android/data/tw.neara.robot/files/vision-log/，只在手機上，不上傳；
  * Mac 上用 scripts/pull-vision-log.sh 抓回來。寫檔在背景執行緒，不拖慢相機。
@@ -65,6 +66,13 @@ class VisionRecorder(ctx: Context) {
                 f.appendText((if (!f.exists()) WakeRow.HEADER + "\n" else "") + line + "\n")
             }
         }
+    }
+
+    /** 一行狀態紀錄（手機內建的紀錄只留得下最後幾十秒，偶發問題要靠這個查）。 */
+    fun recordLine(t: Long, text: String) {
+        val day = VisionRow.day(t)
+        val line = VisionRow.isoTime(t).substring(11) + "  " + text.replace("\n", " ")
+        io.execute { runCatching { File(dir, "vision-$day-app.log").appendText(line + "\n") } }
     }
 
     private fun saveSnap(src: Bitmap, poses: List<Pose>, out: File, event: String) {

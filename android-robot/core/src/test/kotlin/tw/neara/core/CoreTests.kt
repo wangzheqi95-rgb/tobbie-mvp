@@ -223,6 +223,16 @@ fun main(args: Array<String>) {
     if (args.firstOrNull() == "miio-client") return miioClient(args)
 
     // ---- 回答判讀
+    check("韓文雜音不算中文", Replies.notChinese("위시"))
+    check("日文假名不算中文", Replies.notChinese("ありがとう"))
+    check("中文是中文", !Replies.notChinese("我沒事"))
+    check("中文夾韓文還是算中文", !Replies.notChinese("我沒事 위시"))
+    check("英文 OK 不擋", !Replies.notChinese("OK"))
+    check("空白不擋", !Replies.notChinese(""))
+    check("模擬跌倒一律測試", FallReason.TEST.isTest(false) && FallReason.TEST.isTest(true))
+    check("暫停底盤：鏡頭偵測的跌倒是測試", FallReason.LYING.isTest(true) && FallReason.VANISH.isTest(true))
+    check("暫停底盤：長輩按求救照常通知", !FallReason.BUTTON.isTest(true) && !FallReason.CHAT.isTest(true))
+    check("沒暫停：都照常通知", !FallReason.LYING.isTest(false) && !FallReason.BUTTON.isTest(false))
     check("沒事 → OK", Replies.classify("我沒事啦") == Answer.OK)
     check("好痛 → HELP", Replies.classify("好痛起不來") == Answer.HELP)
     check("不用幫忙 → OK（含「不用」不算求救）", Replies.classify("不用幫忙") == Answer.OK)

@@ -403,7 +403,10 @@ class MainActivity : AppCompatActivity(), CareUi {
         agcOn = { prefs.wakeAgc },
         sourceName = { prefs.micSource },
         sensitivity = { prefs.wakeSensitivity },
-    ).also { w -> w.meter = { row -> care.vision?.recordWake(row) } }
+    ).also { w ->
+        w.meter = { row -> care.vision?.recordWake(row) }
+        w.trace = { line -> care.vision?.recordLine(System.currentTimeMillis(), line) }
+    }
 
     private fun voiceStatusText(): String {
         val w = wake ?: return "離線語音還沒啟動"
@@ -422,7 +425,7 @@ class MainActivity : AppCompatActivity(), CareUi {
     /** 維護面板固定顯示底盤狀態，加上暫停中與否。 */
     private fun showChassis(state: String) = runOnUiThread {
         chassisState = state
-        chassisStatus.text = "底盤：$state" + if (prefs.chassisPaused) "（暫停中：不動、跌倒不通知家人）" else ""
+        chassisStatus.text = "底盤：$state" + if (prefs.chassisPaused) "（暫停中：不動；鏡頭偵測的跌倒不通知家人，長輩自己求救照常通知）" else ""
         btnPause.text = if (prefs.chassisPaused) "恢復底盤" else "暫停底盤"
     }
 
@@ -578,7 +581,11 @@ class MainActivity : AppCompatActivity(), CareUi {
         detailView.visibility = if (show && text.isNotBlank()) View.VISIBLE else View.GONE
         detailView.text = text
     }
-    override fun log(text: String) { Log.i(CareController.TAG, text); runOnUiThread { infoView.text = text } }
+    override fun log(text: String) {
+        Log.i(CareController.TAG, text)
+        if (::care.isInitialized) care.vision?.recordLine(System.currentTimeMillis(), text) // 辨識紀錄打開時，另存一份到檔案
+        runOnUiThread { infoView.text = text }
+    }
 
     override fun placeCall(name: String, phone: String): Boolean {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) return false
