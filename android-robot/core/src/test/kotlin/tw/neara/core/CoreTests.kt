@@ -217,12 +217,79 @@ private fun faceTests() {
     check("刪除登記", m.people.map { it.name } == listOf("王阿嬤"))
 }
 
+/** 測試用：做一幀骨架（只放肩膀 11、12 和髖部 23、24）。 */
+private fun fm(t: Long, deg: Int?, hx: Double, hy: Double, sw: Double = 0.1): PoseFrame {
+    val pts = MutableList(33) { 0.5f to 0.5f }
+    pts[11] = (hx - sw / 2).toFloat() to (hy - 0.25).toFloat(); pts[12] = (hx + sw / 2).toFloat() to (hy - 0.25).toFloat()
+    pts[23] = (hx - 0.04).toFloat() to hy.toFloat(); pts[24] = (hx + 0.04).toFloat() to hy.toFloat()
+    return PoseFrame(t, deg, pts)
+}
+/** 從 a 線性變到 b。 */
+private fun lerp(a: Double, b: Double, k: Double) = a + (b - a) * k
+
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "miio-encode") return miioEncode(args)
     if (args.firstOrNull() == "miio-decode") return miioDecode(args)
     if (args.firstOrNull() == "miio-client") return miioClient(args)
 
     // ---- 回答判讀
+    run {
+        // 絆倒：走路中（髖部橫向移動），上身先往前倒，0.8 秒倒下
+        val trip = mutableListOf<PoseFrame>()
+        for (i in 0..30) trip += fm(i * 100L, 5, 0.3 + i * 0.015, 0.6)
+        for (i in 1..8) { val k = i / 8.0; trip += fm(3000L + i * 100, lerp(5.0, 80.0, k).toInt(), 0.75, lerp(0.6, 0.75, k * k)) }
+        for (i in 1..30) trip += fm(3800L + i * 500, 82, 0.75, 0.75)
+        val c = FallMotion.analyze(trip)
+        check("跌倒原因：走路中上身先倒＝絆倒", c?.guess == "trip" && c.before == "walking" && c.pattern == "tilt_first", "$c")
+        check("跌倒原因：倒下後沒動", c?.movedAfter == false, "$c")
+    }
+    run {
+        // 突然軟倒：站著不動，0.5 秒內先往下掉（髖部先掉）再倒
+        val col = mutableListOf<PoseFrame>()
+        for (i in 0..30) col += fm(i * 100L, 5, 0.5, 0.6)
+        for (i in 1..5) { val k = i / 5.0; col += fm(3000L + i * 100, lerp(5.0, 75.0, k * k).toInt(), 0.5, lerp(0.6, 0.85, Math.sqrt(k))) }
+        for (i in 1..20) col += fm(3500L + i * 500, 80, 0.5 + (i % 2) * 0.08, 0.85)
+        val c = FallMotion.analyze(col)
+        check("跌倒原因：站著突然往下掉＝軟倒", c?.guess == "collapse" && c.speed == "sudden" && c.pattern == "drop_first", "$c")
+        check("跌倒原因：倒下後有在動", c?.movedAfter == true, "$c")
+    }
+    run {
+        // 腿沒力：3 秒慢慢滑坐
+        val weak = mutableListOf<PoseFrame>()
+        for (i in 0..20) weak += fm(i * 100L, 5, 0.5, 0.6)
+        for (i in 1..30) { val k = i / 30.0; weak += fm(2000L + i * 100, lerp(5.0, 65.0, k).toInt(), 0.5, lerp(0.6, 0.8, k)) }
+        check("跌倒原因：慢慢滑坐＝腿沒力", FallMotion.analyze(weak)?.guess == "weak", "${FallMotion.analyze(weak)}")
+    }
+    run {
+        // 滑倒：走路中先往下坐
+        val slip = mutableListOf<PoseFrame>()
+        for (i in 0..30) slip += fm(i * 100L, 5, 0.3 + i * 0.015, 0.6)
+        for (i in 1..9) { val k = i / 9.0; slip += fm(3000L + i * 100, lerp(5.0, 70.0, k * k).toInt(), 0.75, lerp(0.6, 0.85, Math.sqrt(k))) }
+        check("跌倒原因：走路中先往下坐＝滑倒", FallMotion.analyze(slip)?.guess == "slip", "${FallMotion.analyze(slip)}")
+    }
+    run {
+        // 起身時失去平衡：從坐著（髖部低）站起來，接著往旁邊倒
+        val up = mutableListOf<PoseFrame>()
+        for (i in 0..10) up += fm(i * 100L, 30, 0.5, 0.75)
+        for (i in 1..20) { val k = i / 20.0; up += fm(1000L + i * 100, lerp(30.0, 5.0, k).toInt(), 0.5, lerp(0.75, 0.6, k)) }
+        for (i in 1..8) { val k = i / 8.0; up += fm(3000L + i * 100, lerp(5.0, 80.0, k).toInt(), 0.5, lerp(0.6, 0.72, k * k)) }
+        check("跌倒原因：起身時倒＝重心不穩", FallMotion.analyze(up)?.let { it.before == "standing_up" && it.guess == "weight_shift" } == true, "${FallMotion.analyze(up)}")
+    }
+    run {
+        // 沒拍到跌倒過程（一直站著，按按鈕求救）
+        val still = (0..50).map { fm(it * 100L, 5, 0.5, 0.6) }
+        check("跌倒原因：沒拍到跌倒過程＝null", FallMotion.analyze(still) == null)
+        check("跌倒原因：線索可以轉成 JSON", FallMotion.analyze(listOf(fm(0, 5, 0.5, 0.6), fm(100, 5, 0.5, 0.6), fm(200, 30, 0.5, 0.65), fm(600, 80, 0.5, 0.7)))?.toJson()?.contains("\"guess\"") == true)
+    }
+    run {
+        val ring = FrameRing()
+        for (i in 0..40) { val t = i * 250L; if (ring.due(t)) ring.push(t, byteArrayOf(i.toByte())) }
+        val all = ring.snapshot()
+        check("畫面暫存：每 0.5 秒一張、只留 6 秒", all.size == 13 && all.first().first == 4000L && all.last().first == 10000L, "${all.map { it.first }}")
+        val p = FrameRing.pick(all, 7000, 8000)
+        check("畫面暫存：挑倒前 2.5 秒到倒後 0.5 秒", p.size == 6 && p.first().first == 4500L && p.last().first == 8500L, "${p.map { it.first }}")
+        check("畫面暫存：沒有跌倒時間挑最後幾張", FrameRing.pick(all, null, null, 3).map { it.first } == listOf(9000L, 9500L, 10000L))
+    }
     check("韓文雜音不算中文", Replies.notChinese("위시"))
     check("日文假名不算中文", Replies.notChinese("ありがとう"))
     check("中文是中文", !Replies.notChinese("我沒事"))

@@ -12,6 +12,7 @@
 import H from "../../functions/lib/handlers.js";
 import C from "../../functions/lib/core.js";
 import A from "../../functions/lib/assistant.js";
+import FC from "../../functions/lib/fallcause.js";
 import { createDb } from "./firestore.js";
 import { accessToken, verifyIdToken, fcmSend, deleteAuthUser, serviceAccount, sheetAppend, sheetCheck, sheetPurge } from "./google.js";
 
@@ -34,6 +35,7 @@ const APP_ACTIONS = {
   startVideoCall: H.startVideoCall,
   endVideoCall: H.endVideoCall,
   answerRobotCall: H.answerRobotCall,
+  getFallStats: H.getFallStats,
   deleteMyAccount: (d, uid) => H.deleteMyAccount(d, uid),
 };
 
@@ -45,6 +47,7 @@ export function makeDeps(env, fetchFn = fetch) {
       ? A.geminiAssist({ key: env.GEMINI_KEY, fetchFn, name, history, ctx })
       : geminiChat(env, name, history, fetchFn),
     weather: (city, day, now) => A.weatherText({ key: env.CWA_KEY, fetchFn, city, day, now }),
+    vision: (prompt, images) => FC.geminiVision({ key: env.GEMINI_KEY, fetchFn, prompt, images }),
     // 對話紀錄寫到團隊的試算表（有設 CHAT_SHEET_ID 才寫）
     sheetAppend: env.CHAT_SHEET_ID ? (row) => sheetAppend(env, env.CHAT_SHEET_ID, row, fetchFn) : null,
     sheetPurge: env.CHAT_SHEET_ID ? (cutoff) => sheetPurge(env, env.CHAT_SHEET_ID, cutoff, fetchFn) : null,

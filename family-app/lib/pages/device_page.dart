@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../util.dart';
 import 'elder_page.dart';
+import 'fall_stats_page.dart';
 import 'guardians_page.dart';
 import 'chat_log_page.dart';
 import 'incident_page.dart';
@@ -63,6 +64,14 @@ class DevicePage extends StatelessWidget {
                   subtitle: Text((d['chatLog'] as Map?)?['enabled'] == true ? '已開啟（保留 90 天）' : '未開啟（到長輩資料打開）'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ChatLogPage(deviceId: deviceId))),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.insights_outlined, color: brandTeal),
+                  title: const Text('跌倒原因統計'),
+                  subtitle: const Text('這個月怎麼跌的、在哪裡，和改善建議'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => FallStatsPage(deviceId: deviceId))),
                 ),
                 const Divider(height: 1),
                 ListTile(

@@ -22,7 +22,9 @@ import tw.neara.core.CareState
 import tw.neara.core.DetectorConfig
 import tw.neara.core.FallDetector
 import tw.neara.core.FaceMatch
+import tw.neara.core.FallMotion
 import tw.neara.core.FallReason
+import tw.neara.core.FrameRing
 import tw.neara.core.FollowMove
 import tw.neara.core.FollowPlanner
 import tw.neara.core.torsoRatio
@@ -311,7 +313,42 @@ class CareController(
 
     private fun backToMonitor() { if (state == CareState.SUSPECT) setState(CareState.MONITOR) }
 
+    /** 跌倒前的小張畫面（只在記憶體，6 秒內一直覆蓋）：事件發生時給 AI 看環境推測跌倒原因，看完就丟。 */
+    private val frameRing = FrameRing()
+    @Volatile private var frameBusy = false
+
+    private fun keepFrame(t: Long) {
+        if (frameBusy || !frameRing.due(t)) return
+        val b = snapshot() ?: return
+        frameBusy = true
+        scope.launch(Dispatchers.Default) {
+            runCatching { frameRing.push(t, smallJpeg(b)) }
+            frameBusy = false
+        }
+    }
+
+    private fun smallJpeg(b: Bitmap): ByteArray {
+        val scale = 480f / maxOf(b.width, b.height)
+        val small = if (scale < 1f) Bitmap.createScaledBitmap(b, (b.width * scale).toInt(), (b.height * scale).toInt(), true) else b
+        return ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.JPEG, 60, it) }.toByteArray()
+    }
+
+    /**
+     * 推測跌倒原因：等事件後 16 秒（倒下後的骨架也收到一些），用骨架找出跌倒過程；
+     * 有拍到才把跌倒前後幾張畫面＋線索送後端給 AI 看，結果存在事件上（事件報告「可能原因」、每月統計）。
+     */
+    private suspend fun analyzeCause(inc: Incident, frames: List<Pair<Long, ByteArray>>) {
+        delay(16_000)
+        val cues = withContext(Dispatchers.Default) { FallMotion.analyze(inc.pre + inc.post) }
+        if (cues == null) { ui.log("跌倒原因：沒拍到跌倒過程，不分析"); return }
+        val imgs = FrameRing.pick(frames, cues.fallStart, cues.fallAt).map { android.util.Base64.encodeToString(it.second, android.util.Base64.NO_WRAP) }
+        val r = cloud.fallCause(inc.id, cues.toJson(), imgs)
+        val c = r?.optJSONObject("cause")
+        ui.log(if (c != null) "跌倒原因：${c.optString("summary")}（把握程度：${c.optString("confidenceLabel")}）" else "跌倒原因：送不出去（${cloud.lastError}）；骨架推測＝${FallMotion.CATEGORIES[cues.guess]}")
+    }
+
     private fun recordPose(poses: List<Pose>, t: Long, aspect: Double) {
+        keepFrame(t)
         val best = poses.maxByOrNull { measure(it, aspect, 0.3f)?.deg ?: -1.0 }
         val m = best?.let { measure(it, aspect, 0.3f) }
         val f = PoseFrame(t, m?.deg?.toInt(), if (m != null) best.map { it.x to it.y } else null)
@@ -351,6 +388,8 @@ class CareController(
         inc.test = reason.isTest(prefs.chassisPaused) // 模擬跌倒、暫停中鏡頭偵測的跌倒：照樣記錄，不通知家人；長輩自己求救一律通知
         val jpeg = withContext(Dispatchers.Default) { snapshot()?.let { jpegOf(it) } }
         incident = inc; collecting += inc
+        val framesAtEvent = frameRing.snapshot()
+        scope.launch { analyzeCause(inc, framesAtEvent) }
         cloud.saveIncident(inc, jpeg, isNew = true)
 
         val dir = dirFor(px)

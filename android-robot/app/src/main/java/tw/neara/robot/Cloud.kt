@@ -97,6 +97,14 @@ class Cloud(private val prefs: Prefs, private val filesDir: File) {
     }
 
     /** 視訊來電：answer 接聽（回傳 appId、channel、token、uid）／decline 拒接／end 掛斷。 */
+    /** 跌倒原因：骨架線索（JSON）＋跌倒前後幾張小圖（base64 JPEG）→ 後端交給 AI，回傳 {cause}。圖片後端不保存。 */
+    suspend fun fallCause(id: String, cuesJson: String, images: List<String>): JSONObject? = withContext(Dispatchers.IO) {
+        if (!enabled || prefs.deviceKey == null) return@withContext null
+        runCatching {
+            req("POST", "/api/device/incidents/$id/cause", JSONObject().put("cues", JSONObject(cuesJson)).put("images", JSONArray(images)).toString())
+        }.onFailure { lastError = it.message }.getOrNull()
+    }
+
     /** 警報中的新消息（elderOk 長輩說沒事、ambulance 要叫救護車）：後端馬上通知家人。 */
     suspend fun incidentUpdate(id: String, kind: String, text: String): Boolean = withContext(Dispatchers.IO) {
         if (!enabled || prefs.deviceKey == null) return@withContext false

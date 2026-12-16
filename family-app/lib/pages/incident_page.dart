@@ -68,6 +68,16 @@ class IncidentPage extends StatelessWidget {
             _row('偵測原因', '${x['reasonLabel'] ?? x['reason']}'),
             _row('最後正常活動', lastWell == null ? '—' : '${fmtTime(lastWell)}（事件前約 ${gap! < 60 ? '$gap 秒' : '${gap ~/ 60} 分鐘'}）'),
             _row('處理結果', '${x['outcomeLabel'] ?? x['outcome']}'),
+            if (x['cause'] is Map) ...[
+              _section(context, '可能原因（推測）'),
+              _row('推測', '${x['cause']['summary'] ?? ''}'),
+              _row('類別', '${x['cause']['categoryLabel'] ?? ''}'),
+              if ((x['cause']['hazardLabels'] as List?)?.isNotEmpty == true) _row('環境因素', (x['cause']['hazardLabels'] as List).join('、')),
+              if (x['cause']['roomLabel'] != null && x['cause']['room'] != 'unknown') _row('地點', '${x['cause']['roomLabel']}'),
+              _row('把握程度', '${x['cause']['confidenceLabel'] ?? ''}${x['cause']['by'] == 'pose' ? '（只根據動作判斷）' : ''}'),
+              if ((x['cause']['suggestion'] as String?)?.isNotEmpty == true) _row('改善建議', '${x['cause']['suggestion']}'),
+              const Text('這是機器人根據畫面和動作的推測，不一定正確，也不是醫療判斷。', style: TextStyle(fontSize: 12, color: Colors.black54)),
+            ],
             _row('結案', x['resolved'] == null ? '尚未結案' : '${fmtTime(x['resolved'])}｜${x['resolvedBy'] ?? ''}${x['resolveNote'] != null ? '\n${x['resolveNote']}' : ''}'),
             if (x['vitals'] != null) ...[
               _section(context, '生理數據（${x['vitals']['source'] ?? '手錶'}）'),

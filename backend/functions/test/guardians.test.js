@@ -324,6 +324,50 @@ test("警報中的新消息：長輩說沒事、叫救護車 → 通知家人；
   assert.match(setups[0].systemInstruction.parts[0].text, /不會解除|才會關/);
 });
 
+test("跌倒原因：骨架線索＋畫面交給 AI → 存推測（圖片不存）；AI 連不上用骨架；每月統計只算有拍到的、不算測試", async () => {
+  const FC = require("../lib/fallcause");
+  const { f, d, devId, auth } = await setup();
+  const inc = (id, extra = {}) => ({ schema: "neara.incident.v1", id, deviceId: devId, reason: "LYING", start: d.now(), outcome: "CANCELLED", dialog: [], pre: [], post: [], ...extra });
+  const cues = { fallStart: 1, fallAt: 2, before: "walking", pattern: "tilt_first", speedMs: 500, speed: "sudden", movedAfter: false, guess: "trip", evil: "x" };
+  await H.route(d, req("POST", "/api/device/incidents", inc("NEARA-fc-1"), auth));
+  let asked = null;
+  d.vision = async (prompt, images) => { asked = { prompt, images }; return { category: "trip", before: "walking", hazards: ["furniture_leg", "hack", "none"], room: "living", confidence: "medium", summary: "推測：走路時被桌腳絆到，往前撲倒。", suggestion: "桌腳靠邊。" }; };
+  const r = await H.route(d, req("POST", "/api/device/incidents/NEARA-fc-1/cause", { cues, images: ["aGVsbG8=", 5, "d29ybGQ="] }, auth));
+  assert.equal(asked.images.length, 2, "只收字串圖片");
+  assert.match(asked.prompt, /走路/);
+  assert.equal(r.cause.category, "trip");
+  assert.deepEqual(r.cause.hazards, ["furniture_leg"], "不認得的、none 拿掉");
+  assert.equal(r.cause.roomLabel, "客廳");
+  assert.equal(r.cause.confidenceLabel, "中");
+  assert.equal(r.cause.cues.evil, undefined);
+  const saved = f.store.docs.get(`devices/${devId}/incidents/NEARA-fc-1`);
+  assert.equal(saved.cause.summary, "推測：走路時被桌腳絆到，往前撲倒。");
+  assert.ok(!JSON.stringify(saved).includes("aGVsbG8="), "圖片不保存");
+  // AI 連不上：只用骨架，把握程度低
+  await H.route(d, req("POST", "/api/device/incidents", inc("NEARA-fc-2"), auth));
+  d.vision = async () => null;
+  const r2 = await H.route(d, req("POST", "/api/device/incidents/NEARA-fc-2/cause", { cues: { ...cues, guess: "slip" }, images: ["aGVsbG8="] }, auth));
+  assert.equal(r2.cause.by, "pose");
+  assert.equal(r2.cause.confidence, "low");
+  assert.match(r2.cause.summary, /滑倒/);
+  await assert.rejects(H.route(d, req("POST", "/api/device/incidents/NEARA-fc-2/cause", {}, auth)), /骨架/);
+  await assert.rejects(H.route(d, req("POST", "/api/device/incidents/NEARA-none-9/cause", { cues }, auth)), /找不到/);
+  // 測試事件、沒拍到的事件不算
+  await H.route(d, req("POST", "/api/device/incidents", inc("NEARA-fc-3", { test: true }), auth));
+  await H.route(d, req("POST", "/api/device/incidents/NEARA-fc-3/cause", { cues }, auth));
+  await H.route(d, req("POST", "/api/device/incidents", inc("NEARA-fc-4", { reason: "BUTTON" }), auth));
+  const st = await H.getFallStats(d, "ming", { deviceId: devId });
+  assert.equal(st.total, 2);
+  assert.deepEqual(st.byCategory.map((x) => [x.key, x.count]).sort(), [["slip", 1], ["trip", 1]]);
+  assert.equal(st.byHazard[0].label, "桌腳、椅腳");
+  assert.ok(st.suggestions.some((x) => /走道淨空/.test(x.text)));
+  assert.ok(st.suggestions.some((x) => /桌腳/.test(x.text)));
+  assert.match(st.month, /^\d{4}-\d{2}$/);
+  await assert.rejects(H.getFallStats(d, "stranger", { deviceId: devId }));
+  // 上個月的不算
+  assert.equal(FC.monthlyStats([{ id: "a", start: FC.taipeiMonthStart(d.now()) - 1, cause: { category: "trip" } }], d.now()).total, 0);
+});
+
 test("活動辨識：心跳帶現在的活動、每小時摘要存成一天一份、關心通知 6 小時內只發一次", async () => {
   const { f, d, devId, auth } = await setup();
   const now = d.now();

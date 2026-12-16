@@ -12,6 +12,7 @@
  */
 const C = require("./core");
 const A = require("./assistant");
+const FC = require("./fallcause");
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -199,6 +200,33 @@ async function postIncidentUpdate(deps, dev, incidentId, body) {
   await iref.set({ updateAt: { ...(inc.updateAt || {}), [kind]: deps.now() } }, { merge: true });
   await logNotification(deps, dev.id, incidentId, msg, { to, results });
   return { ok: true, notified: results.users };
+}
+
+/**
+ * 跌倒原因：機器人送來骨架線索＋跌倒前後幾張小圖（base64 JPEG，最多 6 張），交給 Gemini 看環境。
+ * 圖片不保存；推測存在事件的 cause 欄位（事件報告「可能原因」、每月統計用）。
+ */
+async function postFallCause(deps, dev, incidentId, body) {
+  const cues = FC.cleanCues(body.cues);
+  if (!cues) throw new HttpError(400, "缺少骨架線索");
+  const iref = dev.ref.collection("incidents").doc(incidentId);
+  if (!(await iref.get()).exists) throw new HttpError(404, "找不到事件");
+  const images = (Array.isArray(body.images) ? body.images : []).filter((b) => typeof b === "string" && b.length < 400_000).slice(0, 6);
+  let ai = null;
+  if (images.length && deps.vision) {
+    try { ai = await deps.vision(FC.causePrompt(cues), images); } catch (e) { console.warn("fall cause vision failed", e.message); }
+  }
+  const cause = FC.normalize(ai, cues, deps.now());
+  await iref.set({ cause }, { merge: true });
+  return { ok: true, cause };
+}
+
+/** 家屬 App：這個月的跌倒原因統計＋改善建議。 */
+async function getFallStats(deps, uid, data) {
+  const user = await userOf(deps, uid);
+  const dev = await deviceFor(deps, user, data.deviceId);
+  const s = await dev.ref.collection("incidents").get();
+  return FC.monthlyStats(s.docs.map((d) => ({ id: d.id, ...d.data() })), deps.now());
 }
 
 /** 機器人上傳 Health Connect 讀到的手錶資料（心率樣本、今天步數）。 */
@@ -484,6 +512,8 @@ async function route(deps, req) {
   if (method === "POST" && path === "/api/device/live-tool") return liveTool(deps, dev, body);
   const um = /^\/api\/device\/incidents\/([A-Za-z0-9_-]{6,120})\/update$/.exec(path);
   if (method === "POST" && um) return postIncidentUpdate(deps, dev, um[1], body);
+  const fm = /^\/api\/device\/incidents\/([A-Za-z0-9_-]{6,120})\/cause$/.exec(path);
+  if (method === "POST" && fm) return postFallCause(deps, dev, fm[1], body);
   if (method === "POST" && path === "/api/device/live-log") return liveLog(deps, dev, body);
   if (method === "POST" && path === "/api/device/reminders") return postReminders(deps, dev, body);
   if (method === "POST" && path === "/api/device/health") return postHealth(deps, dev, body);
@@ -1026,7 +1056,7 @@ async function purgeExpired(deps, incidentsQueryOlderThan, chatsQueryOlderThan) 
 
 module.exports = {
   HttpError, route, authDevice, register, heartbeat, postIncident, patchIncident, chat, lineMessage, contactsOf,
-  liveSession, liveTool, liveLog, LIVE_WS_URL, postIncidentUpdate,
+  liveSession, liveTool, liveLog, LIVE_WS_URL, postIncidentUpdate, postFallCause, getFallStats,
   postReminders, updateReminders, applyReminderOps, getAiRules, updateAiRules, aiRulesOf,
   bindDevice, resolveIncident, updateDeviceConfig, createLineLinkCode, lineWebhook, onIncidentWritten, purgeExpired,
   startVideoCall, endVideoCall, robotCall, robotStartCall, answerRobotCall, deleteMyAccount, sendTestAlert, postHealth, createInviteCode, updateGuardians, updateMyProfile, ackIncident, escalateDue, notifyOffline, dailySummary, notifyUsers,

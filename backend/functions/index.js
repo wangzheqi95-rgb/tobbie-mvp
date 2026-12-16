@@ -34,6 +34,7 @@ function deps() {
     now: () => Date.now(),
     chat: (name, history, ctx) => ctx ? A.geminiAssist({ key: GEMINI_KEY.value(), fetchFn: fetch, name, history, ctx }) : geminiChat(name, history),
     weather: (city, day, now) => A.weatherText({ key: process.env.CWA_KEY, fetchFn: fetch, city, day, now }),
+    vision: (prompt, images) => require("./lib/fallcause").geminiVision({ key: GEMINI_KEY.value(), fetchFn: fetch, prompt, images }),
     sendPush,
     sendLine,
     deleteAuthUser: (uid) => admin.auth().deleteUser(uid),
@@ -134,6 +135,7 @@ exports.ackIncident = callable(H.ackIncident);             // 「我來處理」
 exports.sendTestAlert = callable(H.sendTestAlert);
 exports.startVideoCall = callable(H.startVideoCall, { secrets: [AGORA_APP_ID, AGORA_APP_CERT] }); // 視訊通話
 exports.endVideoCall = callable(H.endVideoCall);
+exports.getFallStats = callable(H.getFallStats); // 家屬 App：本月跌倒原因統計
 exports.answerRobotCall = callable(H.answerRobotCall, { secrets: [AGORA_APP_ID, AGORA_APP_CERT] }); // 接聽機器人打來的視訊
 exports.deleteMyAccount = callable((d, uid) => H.deleteMyAccount(d, uid)); // 上架要求：App 內刪除帳號         // 新手引導：測試警報（只發給自己）
 
