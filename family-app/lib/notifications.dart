@@ -5,6 +5,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:apns_probe/apns_probe.dart';
 
 import 'pages/incident_page.dart';
 import 'pages/incoming_call_page.dart';
@@ -82,7 +83,7 @@ class Notifications {
           apns = await FirebaseMessaging.instance.getAPNSToken();
           if (apns == null) await Future.delayed(const Duration(seconds: 1));
         }
-        if (apns == null) { status.value = '收不到：拿不到 Apple 推播編號（APNs），請確認通知已允許，再重開 App'; return; }
+        if (apns == null) { status.value = await _apnsReason(); return; }
       }
       final t = await FirebaseMessaging.instance.getToken();
       if (t == null) { status.value = '收不到：拿不到推播代碼'; return; }
@@ -91,6 +92,22 @@ class Notifications {
       _refresh ??= FirebaseMessaging.instance.onTokenRefresh.listen((nt) => _save(uid, nt)); // 代碼更新時自動存
     } catch (e) {
       status.value = '收不到：$e';
+    }
+  }
+
+  /// 拿不到 Apple 推播編號時，看 Apple 實際回了什麼，換成看得懂的原因。
+  static Future<String> _apnsReason() async {
+    final p = await ApnsProbe.status();
+    if (p == null) return '收不到：拿不到 Apple 推播編號（APNs），也讀不到 Apple 的回覆（請重新建置安裝 App）';
+    switch (p.callback) {
+      case 'fail':
+        return '收不到：Apple 拒絕註冊推播。Apple 回覆：${p.error ?? '（沒有說明）'}';
+      case 'ok':
+        return '收不到：Apple 有給推播編號，但沒有交給 Firebase（轉交設定問題）';
+      default:
+        return p.registered
+            ? '收不到：iOS 顯示已註冊推播，但這次開 App 沒收到 Apple 的編號（轉交設定問題）'
+            : '收不到：Apple 沒有回應（成功和失敗都沒回，App 可能根本沒向 Apple 註冊推播）';
     }
   }
 

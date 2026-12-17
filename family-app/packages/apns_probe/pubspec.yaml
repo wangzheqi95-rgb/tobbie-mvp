@@ -1,0 +1,18 @@
+name: apns_probe
+description: Neara 家屬 App 內部用：記下 iPhone 向 Apple 註冊推播的結果（成功、失敗原因、或沒有回應），顯示在「通知狀態」。
+version: 0.0.1
+publish_to: "none"
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+  flutter: ">=3.10.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: ApnsProbePlugin
