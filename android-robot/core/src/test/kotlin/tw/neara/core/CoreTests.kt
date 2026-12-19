@@ -630,6 +630,10 @@ private fun assistantTests() {
     check("確認：好", Confirm.parse("好啊") == YesNo.YES && Confirm.parse("要") == YesNo.YES && Confirm.parse("打吧") == YesNo.YES)
     check("確認：不要", Confirm.parse("不要") == YesNo.NO && Confirm.parse("先不用了") == YesNo.NO && Confirm.parse("不打了") == YesNo.NO)
     check("確認：聽不懂", Confirm.parse("今天天氣") == YesNo.UNKNOWN && Confirm.parse("") == YesNo.UNKNOWN)
+    check("確認：嗯／台語同意", Confirm.parse("嗯") == YesNo.YES && Confirm.parse("恩恩") == YesNo.YES && Confirm.parse("嘿") == YesNo.YES && Confirm.parse("好啦") == YesNo.YES)
+    check("確認：台語不要", Confirm.parse("免啦") == YesNo.NO && Confirm.parse("毋免") == YesNo.NO)
+    check("跌倒詢問：台語沒事", Replies.classify("無代誌") == Answer.OK && Replies.classify("袂痛啦") == Answer.OK)
+    check("跌倒詢問：台語求救", Replies.classify("足痛") == Answer.HELP && Replies.classify("真艱苦") == Answer.HELP && Replies.classify("袂起來") == Answer.HELP)
 
     val cs = listOf(Contact("小美", "女兒", "0922333444"), Contact("大明", "兒子", "02-2345-6789"))
     check("來電：手機格式不同也認得", Phones.who("+886 922-333-444", cs)?.name == "小美")

@@ -89,8 +89,10 @@ object ReminderBook {
 enum class YesNo { YES, NO, UNKNOWN }
 
 object Confirm {
-    private val NO = listOf("不要", "不用", "不對", "算了", "不行", "不是", "不接", "先不要", "取消", "等一下", "不打", "不傳")
-    private val YES = listOf("好", "要", "對", "可以", "嗯", "是", "打", "傳", "接", "沒錯", "OK", "ok")
+    private val NO = listOf("不要", "不用", "不對", "算了", "不行", "不是", "不接", "先不要", "取消", "等一下", "不打", "不傳",
+        "免", "毋")  // 台語：免（不用）、毋（不）
+    private val YES = listOf("好", "要", "對", "可以", "嗯", "是", "打", "傳", "接", "沒錯", "OK", "ok",
+        "恩", "嘿", "欸", "好啦", "對啦", "著")  // 「嗯／恩」和台語「嘿、著」都當作要
 
     fun parse(text: String?): YesNo {
         if (text.isNullOrBlank()) return YesNo.UNKNOWN
