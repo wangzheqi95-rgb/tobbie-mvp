@@ -9,11 +9,11 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  firebase_core: ^3.6.0
-  firebase_auth: ^5.3.1
-  cloud_firestore: ^5.4.4
-  cloud_functions: ^5.1.3
-  firebase_messaging: ^15.1.3
+  firebase_core: ^5.3.0
+  firebase_auth: ^7.2.0
+  cloud_firestore: ^7.3.0
+  cloud_functions: ^7.2.0
+  firebase_messaging: ^17.2.0   # 16.7+ 修好新版 iOS（UIScene）啟動下收不到推播編號、點通知沒反應
   flutter_local_notifications: ^17.2.3
   url_launcher: ^6.3.1
   http: ^1.2.2                  # 呼叫 Cloudflare Workers 後端
