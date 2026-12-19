@@ -62,9 +62,10 @@ class VideoCall(
             autoSubscribeAudio = true
             autoSubscribeVideo = true
         }
-        if (onMicPcm != null) runCatching {
+        val tap = onMicPcm
+        if (tap != null) runCatching {
             e.setRecordingAudioFrameParameters(16000, 1, Constants.RAW_AUDIO_FRAME_OP_MODE_READ_ONLY, 160)
-            e.registerAudioFrameObserver(MicTap(onMicPcm))
+            e.registerAudioFrameObserver(MicTap(tap))
         }.onFailure { onEvent("通話中語音掛斷無法啟動") }
         e.joinChannel(token, channel, uid, opts)
         engine = e
