@@ -78,6 +78,7 @@ class Notifications {
         return;
       }
       if (defaultTargetPlatform == TargetPlatform.iOS) {
+        await ApnsProbe.register(); // Firebase 套件在新的 iOS 啟動方式下不會自己註冊，由 App 主動要推播編號
         String? apns;
         for (var i = 0; i < 10 && apns == null; i++) {
           apns = await FirebaseMessaging.instance.getAPNSToken();

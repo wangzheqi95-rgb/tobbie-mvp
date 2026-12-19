@@ -7,6 +7,12 @@ import 'package:flutter/services.dart';
 class ApnsProbe {
   static const _ch = MethodChannel('neara/apns_probe');
 
+  /// 主動向 Apple 註冊推播（要推播編號）。允許通知之後呼叫。
+  static Future<void> register() async {
+    if (defaultTargetPlatform != TargetPlatform.iOS) return;
+    try { await _ch.invokeMethod('register'); } catch (_) {}
+  }
+
   static Future<({String callback, String? error, bool registered})?> status() async {
     if (defaultTargetPlatform != TargetPlatform.iOS) return null;
     try {

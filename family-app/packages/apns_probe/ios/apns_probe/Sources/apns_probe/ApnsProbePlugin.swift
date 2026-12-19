@@ -15,6 +15,13 @@ public class ApnsProbePlugin: NSObject, FlutterPlugin {
   }
 
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    if call.method == "register" {
+      // Flutter 新的 UIScene 啟動方式會讓 Firebase 推播套件錯過「App 開好了」的時間點，
+      // 結果從來沒向 Apple 要推播編號。這裡由 App 主動要一次（已有編號時 Apple 會直接再給一次）。
+      DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
+      result(true)
+      return
+    }
     guard call.method == "status" else { result(FlutterMethodNotImplemented); return }
     var m: [String: Any] = [
       "callback": ApnsProbePlugin.callback,
