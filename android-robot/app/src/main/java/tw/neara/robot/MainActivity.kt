@@ -108,6 +108,7 @@ class MainActivity : AppCompatActivity(), CareUi {
     // 一般電話（SIM 卡）
     private var phone: PhoneWatcher? = null
     private var phoneAskJob: kotlinx.coroutines.Job? = null
+    private var videoAskJob: kotlinx.coroutines.Job? = null
     private var phoneCallerKnown = false
 
     private val askPerms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
@@ -658,13 +659,29 @@ class MainActivity : AppCompatActivity(), CareUi {
         callId = c.callId; callFrom = c.fromName
         ringKind = "video"
         if (c.autoAnswer) { answer(c.callId); return } // 警報中：家人直接看到現場
-        care.interruptForPhone() // 聊天中（含即時語音）先停下來，麥克風和喇叭讓給視訊
+        val canAsk = care.interruptForPhone() // 聊天中（含即時語音）先停下來，麥克風和喇叭讓給視訊；跌倒詢問中不問
         ringText.text = "${c.fromName}\n想跟您視訊"
         ringLayer.visibility = View.VISIBLE
         ringtone = runCatching { RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)) }.getOrNull()
         ringtone?.play()
-        lifecycleScope.launch { voice.speak("${prefs.elderName.ifBlank { "您" }}，${c.fromName}打視訊來了，要接嗎？") }
         val id = c.callId
+        // 用說的接聽：問的時候先停鈴聲（才聽得到），說「好／接」就接、「不要」就拒接；沒聽到就繼續響，約 10 秒後再問，直到 45 秒沒接。按鈕照常可用
+        videoAskJob?.cancel()
+        if (canAsk) videoAskJob = lifecycleScope.launch {
+            var first = true
+            while (callId == id && videoCall == null && ringKind == "video") {
+                ringtone?.stop()
+                val yn = care.askYesNo(
+                    if (first) "${prefs.elderName.ifBlank { "您" }}，${c.fromName}打視訊來了，要接嗎？" else "${c.fromName}還在等您，要接視訊嗎？", 6)
+                first = false
+                if (callId != id || videoCall != null || ringKind != "video") break
+                when (yn) {
+                    YesNo.YES -> { log("長輩說要接 ${c.fromName} 的視訊"); answer(id); break }
+                    YesNo.NO -> { log("長輩說不接 ${c.fromName} 的視訊"); decline(); break }
+                    YesNo.UNKNOWN -> { ringtone?.play(); delay(10_000) }
+                }
+            }
+        }
         lifecycleScope.launch { delay(45_000); if (callId == id && videoCall == null) stopRinging().also { callId = null } } // 45 秒沒接
     }
 
@@ -725,7 +742,11 @@ class MainActivity : AppCompatActivity(), CareUi {
 
     private fun stopRingback() { ringback?.let { runCatching { it.stopTone(); it.release() } }; ringback = null }
 
-    private fun stopRinging() { ringtone?.stop(); ringtone = null; if (ringKind == "video") { ringKind = null; ringLayer.visibility = View.GONE } }
+    private fun stopRinging() {
+        ringtone?.stop(); ringtone = null
+        if (ringKind == "video") { ringKind = null; ringLayer.visibility = View.GONE }
+        videoAskJob?.cancel(); videoAskJob = null // 按了按鈕、接起來或響完：停止用說的詢問
+    }
 
     private fun answer(id: String) {
         stopRinging()

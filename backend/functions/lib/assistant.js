@@ -239,7 +239,9 @@ async function resolveCall(call, { contacts, text, weather }) {
       const msg = String(a.message || "").trim().slice(0, 200);
       if (!c) return { reply: `我找不到${a.who || "這位家人"}，請家人先在 App 加入喔。` };
       if (!msg) return { reply: `要跟${c.name}說什麼呢？` };
-      if (!c.hasLine) return { reply: `${c.name}還沒有加 LINE 通知，我沒辦法傳給他。` };
+      if (!c.hasLine) return { reply: c.hasApp
+        ? `${c.name}還沒有加 LINE 通知，我沒辦法傳 LINE 給他。不過我可以用小安打視訊給他，要打嗎？`
+        : `${c.name}還沒有加 LINE 通知，我沒辦法傳 LINE 給他。請家人先在家屬 App 設定。` };
       return { reply: `要傳給${c.name}：「${msg}」，對嗎？`, action: { type: "line", to: c.uid, name: c.name, text: msg } };
     }
     case "set_reminder": {
