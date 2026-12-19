@@ -90,10 +90,10 @@ class WakeListener(
         val wakeTokens = if (wakeWord == WakeWords.DEFAULT_WAKE) WakeWords.DEFAULT_WAKE_TOKENS else runCatching {
             WakeWords.tokensFromPinyin(Transliterator.getInstance("Han-Latin").transliterate(wakeWord))
         }.getOrDefault("")
-        return WakeWords.wakeOnly(wakeWord, wakeTokens, known) ?: run {
-            ui { log("「$wakeWord」換不出模型認得的拼音，先用「${WakeWords.DEFAULT_WAKE}」當喚醒詞") }
-            WakeWords.wakeOnly(WakeWords.DEFAULT_WAKE, WakeWords.DEFAULT_WAKE_TOKENS, null)!!
-        }
+        WakeWords.wakeOnly(wakeWord, wakeTokens, known)?.let { hangUpKeywords = WakeWords.hangUpOnly(wakeWord, wakeTokens, known); return it }
+        ui { log("「$wakeWord」換不出模型認得的拼音，先用「${WakeWords.DEFAULT_WAKE}」當喚醒詞") }
+        hangUpKeywords = WakeWords.hangUpOnly(WakeWords.DEFAULT_WAKE, WakeWords.DEFAULT_WAKE_TOKENS, known)
+        return WakeWords.wakeOnly(WakeWords.DEFAULT_WAKE, WakeWords.DEFAULT_WAKE_TOKENS, null)!!
     }
 
     @Synchronized private fun loadSpotter(level: String) {
@@ -244,7 +244,47 @@ class WakeListener(
         if (Thread.currentThread() !== t) runCatching { t.join(1000) }
     }
 
-    fun close() { closed = true; pause(true); spotter?.release(); spotter = null; emergSpotter?.release(); emergSpotter = null }
+    fun close() { closed = true; pause(true); stopCallListening(); spotter?.release(); spotter = null; emergSpotter?.release(); emergSpotter = null; callSpotter?.release(); callSpotter = null }
+
+    // ---------------- 通話中用說的掛斷 ----------------
+    // 通話時麥克風被視訊占住，這裡不自己開麥克風，改由視訊把錄到的聲音（16kHz 單聲道）一段一段餵進來。
+    private var hangUpKeywords = ""
+    @Volatile private var callSpotter: KeywordSpotter? = null
+    @Volatile private var callStream: OnlineStream? = null
+    /** 聽到「小安，掛掉」等：在主執行緒呼叫。 */
+    @Volatile var onHangUp: (() -> Unit)? = null
+    @Volatile private var lastHangUpAt = 0L
+
+    @Synchronized fun startCallListening() {
+        if (closed || callStream != null || hangUpKeywords.isBlank()) return
+        runCatching {
+            val kws = callSpotter ?: KeywordSpotter(ctx.assets, configFor("mid")).also { callSpotter = it }
+            callStream = kws.createStream(hangUpKeywords).takeIf { it.ptr != 0L }
+        }.onFailure { ui { log("通話中語音掛斷啟動失敗：${it.message}") } }
+        if (callStream != null) trace?.invoke("通話中語音掛斷待命（說「$wakeWord，掛掉」）")
+    }
+
+    @Synchronized fun stopCallListening() { callStream?.release(); callStream = null }
+
+    /** 視訊的錄音執行緒呼叫：pcm 是 16 位元、16kHz 單聲道。 */
+    @Synchronized fun feedCall(pcm: ShortArray, n: Int) {
+        val st = callStream ?: return
+        val kws = callSpotter ?: return
+        val f = FloatArray(n) { pcm[it] / 32768f }
+        st.acceptWaveform(f, 16000)
+        while (kws.isReady(st)) {
+            kws.decode(st)
+            val hit = kws.getResult(st).keyword
+            if (hit.isNotBlank()) {
+                kws.reset(st)
+                val now = System.currentTimeMillis()
+                if (now - lastHangUpAt < 3000) continue
+                lastHangUpAt = now
+                trace?.invoke("通話中聽到「$hit」：掛斷")
+                ui { onHangUp?.invoke() }
+            }
+        }
+    }
 
     @Volatile private var lastFireAt = 0L
     /** 除錯紀錄：每次偵測到關鍵詞、為什麼略過（辨識紀錄打開時存到檔案）。 */

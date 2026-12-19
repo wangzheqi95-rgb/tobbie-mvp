@@ -6,7 +6,10 @@ import android.view.SurfaceView
 import android.view.ViewGroup
 import io.agora.rtc2.ChannelMediaOptions
 import io.agora.rtc2.Constants
+import io.agora.rtc2.IAudioFrameObserver
 import io.agora.rtc2.IRtcEngineEventHandler
+import io.agora.rtc2.audio.AudioParams
+import java.nio.ByteOrder
 import io.agora.rtc2.RtcEngine
 import io.agora.rtc2.RtcEngineConfig
 import io.agora.rtc2.video.AgoraVideoFrame
@@ -25,6 +28,8 @@ class VideoCall(
     private val onRemoteLeft: () -> Unit,
     /** 對方加入頻道（機器人打出去時＝家人接起來了）。 */
     private val onRemoteJoined: () -> Unit = {},
+    /** 麥克風錄到的聲音（16kHz、單聲道、16 位元），給「小安，掛掉」用；在視訊的錄音執行緒呼叫。 */
+    private val onMicPcm: ((ShortArray, Int) -> Unit)? = null,
 ) {
     private var engine: RtcEngine? = null
     private var lastPush = 0L
@@ -57,6 +62,10 @@ class VideoCall(
             autoSubscribeAudio = true
             autoSubscribeVideo = true
         }
+        if (onMicPcm != null) runCatching {
+            e.setRecordingAudioFrameParameters(16000, 1, Constants.RAW_AUDIO_FRAME_OP_MODE_READ_ONLY, 160)
+            e.registerAudioFrameObserver(MicTap(onMicPcm))
+        }.onFailure { onEvent("通話中語音掛斷無法啟動") }
         e.joinChannel(token, channel, uid, opts)
         engine = e
         active = true
@@ -84,9 +93,36 @@ class VideoCall(
 
     fun leave() {
         active = false
+        runCatching { engine?.registerAudioFrameObserver(null) }
         engine?.leaveChannel()
         engine = null
         RtcEngine.destroy()
         remoteContainer.post { remoteContainer.removeAllViews() }
     }
+}
+
+/** 只讀麥克風那一路的聲音（不改聲音），轉成 16 位元陣列交出去。 */
+private class MicTap(private val sink: (ShortArray, Int) -> Unit) : IAudioFrameObserver {
+    private var buf = ShortArray(160)
+    private val params = AudioParams(16000, 1, Constants.RAW_AUDIO_FRAME_OP_MODE_READ_ONLY, 160)
+    override fun onRecordAudioFrame(channelId: String?, type: Int, samplesPerChannel: Int, bytesPerSample: Int, channels: Int, samplesPerSec: Int, buffer: ByteBuffer?, renderTimeMs: Long, avsyncType: Int): Boolean {
+        val b = buffer ?: return true
+        if (bytesPerSample != 2 || samplesPerSec != 16000) return true
+        val n = samplesPerChannel * channels
+        if (buf.size < n) buf = ShortArray(n)
+        val sb = b.duplicate().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val m = minOf(n, sb.remaining())
+        sb.get(buf, 0, m)
+        if (channels == 1) sink(buf, m) else { val mono = ShortArray(m / channels) { buf[it * channels] }; sink(mono, mono.size) }
+        return true
+    }
+    override fun onPlaybackAudioFrame(channelId: String?, type: Int, samplesPerChannel: Int, bytesPerSample: Int, channels: Int, samplesPerSec: Int, buffer: ByteBuffer?, renderTimeMs: Long, avsyncType: Int) = true
+    override fun onMixedAudioFrame(channelId: String?, type: Int, samplesPerChannel: Int, bytesPerSample: Int, channels: Int, samplesPerSec: Int, buffer: ByteBuffer?, renderTimeMs: Long, avsyncType: Int) = true
+    override fun onEarMonitoringAudioFrame(type: Int, samplesPerChannel: Int, bytesPerSample: Int, channels: Int, samplesPerSec: Int, buffer: ByteBuffer?, renderTimeMs: Long, avsyncType: Int) = true
+    override fun onPlaybackAudioFrameBeforeMixing(channelId: String?, uid: Int, type: Int, samplesPerChannel: Int, bytesPerSample: Int, channels: Int, samplesPerSec: Int, buffer: ByteBuffer?, renderTimeMs: Long, avsyncType: Int, rtpTimestamp: Int) = true
+    override fun getObservedAudioFramePosition() = Constants.POSITION_RECORD
+    override fun getRecordAudioParams() = params
+    override fun getPlaybackAudioParams() = params
+    override fun getMixedAudioParams() = params
+    override fun getEarMonitoringAudioParams() = params
 }

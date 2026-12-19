@@ -430,6 +430,9 @@ class MainActivity : AppCompatActivity(), CareUi {
         w.meter = { row -> care.vision?.recordWake(row) }
         w.trace = { line -> care.vision?.recordLine(System.currentTimeMillis(), line) }
         w.ignore = { label -> voice.speakingText?.contains(label) == true } // 機器人自己正在說這個詞
+        w.onHangUp = { // 通話中或等對方接時說「小安，掛掉」
+            if (videoCall != null) { log("長輩說要掛掉視訊"); endCall(notify = true); lifecycleScope.launch { voice.speak("好，掛掉了。") } }
+        }
     }
 
     private fun voiceStatusText(): String {
@@ -716,10 +719,12 @@ class MainActivity : AppCompatActivity(), CareUi {
                 val vc = VideoCall(this@MainActivity, findViewById<FrameLayout>(R.id.remoteVideo),
                     onEvent = { msg -> runOnUiThread { if (joined) callText.text = "與 $callFrom 視訊中｜$msg" } },
                     onRemoteLeft = { endCall(notify = true) },
-                    onRemoteJoined = { joined = true; stopRingback(); callText.text = "與 $callFrom 視訊中" })
+                    onRemoteJoined = { joined = true; stopRingback(); callText.text = "與 $callFrom 視訊中" },
+                    onMicPcm = { pcm, n -> wake?.feedCall(pcm, n) })
                 runCatching { vc.join(r.getString("appId"), r.getString("channel"), r.getString("token"), r.getInt("uid")) }
                     .onFailure { log("視訊無法啟動：${it.message}"); endCall(notify = true); voice.speak("現在打不過去，晚點再試試看好嗎？"); return@launch }
                 videoCall = vc
+                wake?.startCallListening() // 等對方接、通話中都可以說「小安，掛掉」
                 analyzer?.frameTap = { vc.pushFrame(it) } // 家人接起來就看得到長輩；跌倒偵測繼續
                 ringback = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 60).also { it.startTone(ToneGenerator.TONE_SUP_RINGTONE) } }.getOrNull()
                 log("打視訊給 $name（推播 ${r.optInt("pushed")} 支手機）")
@@ -758,10 +763,12 @@ class MainActivity : AppCompatActivity(), CareUi {
             voice.stopSpeaking(); voice.cancelListening()
             val vc = VideoCall(this@MainActivity, findViewById<FrameLayout>(R.id.remoteVideo),
                 onEvent = { msg -> runOnUiThread { callText.text = "與 $callFrom 視訊中｜$msg" } },
-                onRemoteLeft = { endCall(notify = true) })
+                onRemoteLeft = { endCall(notify = true) },
+                onMicPcm = { pcm, n -> wake?.feedCall(pcm, n) })
             runCatching { vc.join(r.getString("appId"), r.getString("channel"), r.getString("token"), r.getInt("uid")) }
                 .onFailure { log("視訊無法啟動：${it.message}"); cloud.callAction(id, "end"); callId = null; return@launch }
             videoCall = vc
+            wake?.startCallListening()
             analyzer?.frameTap = { vc.pushFrame(it) } // 同一個鏡頭畫面給視訊；跌倒偵測繼續
             care.inCall = true
             wake?.pause(true)
@@ -780,6 +787,7 @@ class MainActivity : AppCompatActivity(), CareUi {
         val id = callId
         stopRingback(); outgoing = false
         analyzer?.frameTap = null
+        wake?.stopCallListening()
         videoCall?.leave(); videoCall = null
         care.inCall = false
         wake?.pause(micTaken())

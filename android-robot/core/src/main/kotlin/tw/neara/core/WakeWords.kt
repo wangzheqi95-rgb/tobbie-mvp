@@ -55,6 +55,18 @@ object WakeWords {
      */
     fun wakeOnly(wakeLabel: String, wakeTokens: String, known: Set<String>?): String? =
         wakeTokens.takeIf { it.isNotBlank() && (known == null || it.split(" ").all { t -> t in known }) }?.let { "$it @${wakeLabel.replace(" ", "_")}" }
+    /** 通話中、等對方接時用說的掛斷：喚醒詞＋這些詞（例如「小安，掛掉」）。只說「掛掉」不算，免得聊天時誤掛。 */
+    val HANG_UP: Map<String, String> = linkedMapOf(
+        "掛掉" to "g uà d iào",
+        "掛電話" to "g uà d iàn h uà",
+        "不要打了" to "b ù y ào d ǎ l e",
+        "結束通話" to "j ié sh ù t ōng h uà",
+    )
+    fun hangUpOnly(wakeLabel: String, wakeTokens: String, known: Set<String>?): String =
+        HANG_UP.map { (k, v) -> "$wakeTokens $v" to "${wakeLabel.replace(" ", "_")}$k" }
+            .filter { (t, _) -> wakeTokens.isNotBlank() && (known == null || t.split(" ").all { it in known }) }
+            .joinToString("/") { (t, l) -> "$t @$l" }
+
     fun emergencyOnly(wakeLabel: String, known: Set<String>?): String =
         EMERGENCY.filter { (k, v) -> k != wakeLabel && (known == null || v.split(" ").all { it in known }) }.map { (k, v) -> "$v @$k" }.joinToString("/")
 

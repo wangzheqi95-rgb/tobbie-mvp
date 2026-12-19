@@ -630,6 +630,8 @@ private fun assistantTests() {
     check("確認：好", Confirm.parse("好啊") == YesNo.YES && Confirm.parse("要") == YesNo.YES && Confirm.parse("打吧") == YesNo.YES)
     check("確認：不要", Confirm.parse("不要") == YesNo.NO && Confirm.parse("先不用了") == YesNo.NO && Confirm.parse("不打了") == YesNo.NO)
     check("確認：聽不懂", Confirm.parse("今天天氣") == YesNo.UNKNOWN && Confirm.parse("") == YesNo.UNKNOWN)
+    check("掛斷詞：要加喚醒詞", WakeWords.hangUpOnly("小安", WakeWords.DEFAULT_WAKE_TOKENS, null).let { it.contains("x iǎo ān g uà d iào @小安掛掉") && it.split("/").size == 4 })
+    check("掛斷詞：模型不認得的拼音就略過", WakeWords.hangUpOnly("小安", WakeWords.DEFAULT_WAKE_TOKENS, setOf("x", "iǎo", "ān", "g", "uà", "d", "iào")) == "x iǎo ān g uà d iào @小安掛掉")
     check("確認：嗯／台語同意", Confirm.parse("嗯") == YesNo.YES && Confirm.parse("恩恩") == YesNo.YES && Confirm.parse("嘿") == YesNo.YES && Confirm.parse("好啦") == YesNo.YES)
     check("確認：台語不要", Confirm.parse("免啦") == YesNo.NO && Confirm.parse("毋免") == YesNo.NO)
     check("跌倒詢問：台語沒事", Replies.classify("無代誌") == Answer.OK && Replies.classify("袂痛啦") == Answer.OK)
