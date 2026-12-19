@@ -142,6 +142,10 @@ class CareController(
     private var callPlan: CallPlan? = null
     private var callList: List<Pair<String, String>> = emptyList()
     private var ackedBy: String? = null
+    /** 警報中長輩最後一次有反應（說話、按按鈕）的時間；60 秒都沒反應就自動通報 119。 */
+    @Volatile private var elderLastResponse = 0L
+    /** 長輩說了沒事：不自動通報。 */
+    @Volatile private var elderSaidOk = false
     /** 長輩在詢問時直接按了畫面上的「我沒事」或「我需要幫忙」。 */
     @Volatile private var buttonAnswer: Answer? = null
     /** 長輩上次真的有跟機器人說話的時間（回報給家屬 App 的「上次聊天」）。 */
@@ -525,6 +529,7 @@ class CareController(
         })
         ackedBy = null
         ambulanceAsked = false
+        elderLastResponse = now(); elderSaidOk = false
         if (!prefs.chassisPaused) scope.launch { runCatching { chassis.alarm(dir, prefs.turnMs) } }
         if (reason == FallReason.AMBULANCE) scope.launch { ambulance(inc, "喊「救護車」") }
         // 先響 10 秒引起注意，之後停掉改用語音陪伴（長輩隨時可以說話、插話）
@@ -542,9 +547,14 @@ class CareController(
         if (state != CareState.ALERT) return
         alarmSound.start()
         val end = now() + ms
-        while (now() < end && state == CareState.ALERT && !inCall) delay(200)
+        while (now() < end && state == CareState.ALERT && !inCall) { alarmSound.keepRinging(); delay(200) }
         alarmSound.stop()
     }
+
+    /** 警報後長輩一直沒反應（60 秒內沒說話、沒按按鈕），也沒有家人接手：該自動通報 119 了。 */
+    private fun autoAmbulanceDue(): Boolean =
+        state == CareState.ALERT && !ambulanceAsked && ackedBy == null && !elderSaidOk && !inCall &&
+            now() - elderLastResponse > NO_RESPONSE_119_MS
 
     /** 警報中陪伴的即時語音（有的話）：家人接手、要說話時用它說，不用 TTS（兩個會搶喇叭）。 */
     @Volatile private var alertLive: LiveChat? = null
@@ -578,6 +588,12 @@ class CareController(
                 ui.bubble(msg); inc.say("機器人", msg, now()); voice.speak(msg)
             }
             delay(1000)
+            if (autoAmbulanceDue()) {
+                val line = "${name}，您一直沒有回應，我現在幫您通報一一九。"
+                ui.bubble(line); inc.say("機器人", line, now()); voice.speak(line)
+                ambulance(inc, "長輩 ${NO_RESPONSE_119_MS / 1000} 秒沒有回應，自動通報", announce = false)
+                continue
+            }
             if (ackedBy == null && now() - lastBurst > ALARM_REPEAT_MS) {
                 alarmBurst(); lastBurst = now()
                 if (state == CareState.ALERT) voice.speak("${name}，我還在這裡陪您，家人很快就來了。")
@@ -612,6 +628,12 @@ class CareController(
             var lastBurst = now()
             while (state == CareState.ALERT) {
                 if (inCall || handOffForCall) { handOffForCall = false; return LiveAlertEnd.CALL }
+                if (autoAmbulanceDue()) {
+                    live.sendText("（系統訊息，不要念出來）請只說這一句：「${name}，您一直沒有回應，我現在幫您通報一一九。」")
+                    inc.say("系統", "長輩 ${NO_RESPONSE_119_MS / 1000} 秒沒有回應，自動通報 119", now())
+                    scope.launch { delay(4000); ambulance(inc, "長輩 ${NO_RESPONSE_119_MS / 1000} 秒沒有回應，自動通報", announce = false) }
+                    ambulanceAsked = true // 先佔住，避免重複觸發；ambulance() 會再設一次
+                }
                 if (ackedBy == null && now() - lastBurst > ALARM_REPEAT_MS) {
                     live.muted = true; alarmBurst(); live.muted = false; lastBurst = now()
                     if (state == CareState.ALERT) live.sendText("（系統訊息，不要念出來）用一句話問${name}還好嗎，告訴他家人很快就來。")
@@ -622,6 +644,7 @@ class CareController(
                         if (ev.reply.isNotBlank()) { ui.bubble(ev.reply); inc.say("機器人", ev.reply, now()) }
                         if (ev.user.isNotBlank()) {
                             val mark = if (Replies.notChinese(ev.user)) "（聽不清楚，轉成了非中文，不採用）" else ""
+                            if (mark.isEmpty()) elderLastResponse = now()
                             inc.say(name, ev.user + mark, now()); ui.log("$name：${ev.user}$mark")
                         }
                         scope.launch { cloud.saveIncident(inc, null, false) }
@@ -630,15 +653,18 @@ class CareController(
                         val said = ev.args.optString("said").ifBlank { ev.args.optString("what") }
                         when (ev.name) {
                             "call_ambulance" -> {
+                                elderLastResponse = now()
                                 ev.reply.complete("正在幫${name}撥 119，3 秒內可以按畫面上的「取消」。請告訴${name}：「正在幫您打 119，救護車會來。」")
                                 scope.launch { ambulance(inc, said.ifBlank { "要叫救護車" }) }
                             }
                             "report_condition" -> {
+                                elderLastResponse = now()
                                 inc.say(name, "狀況：$said", now()); ui.log("長輩的狀況：$said")
                                 scope.launch { cloud.saveIncident(inc, null, false) }
                                 ev.reply.complete("記下來了，家人會看到。")
                             }
                             "elder_says_ok" -> {
+                                elderSaidOk = true; elderLastResponse = now()
                                 inc.say(name, "說自己沒事了：$said", now()); ui.log("長輩說沒事了（警報沒有解除）")
                                 scope.launch { cloud.saveIncident(inc, null, false); cloud.incidentUpdate(inc.id, "elderOk", said) }
                                 ev.reply.complete("已經通知家人長輩說沒事了。警報要按畫面上的「我沒事了」或等家人來才會關。")
@@ -698,15 +724,21 @@ class CareController(
      * 叫救護車：馬上通知家人，畫面倒數 3 秒（有「取消」大按鈕），沒取消就撥 119。
      * 「真的撥 119」沒打開時照舊是測試模式，不會真的撥。
      */
-    private suspend fun ambulance(inc: Incident, said: String) {
-        if (ambulanceAsked) return
-        ambulanceAsked = true
+    private suspend fun ambulance(inc: Incident, said: String, announce: Boolean = true) {
+        if (ambulanceAsked && announce) return
+        if (!announce && callingAmbulance) return
+        ambulanceAsked = true; callingAmbulance = true
+        try { ambulanceInner(inc, said, announce) } finally { callingAmbulance = false }
+    }
+    @Volatile private var callingAmbulance = false
+
+    private suspend fun ambulanceInner(inc: Incident, said: String, announce: Boolean) {
         inc.say("系統", "長輩要叫救護車（$said）", now()); ui.log("長輩要叫救護車：$said")
         scope.launch { cloud.saveIncident(inc, null, false); cloud.incidentUpdate(inc.id, "ambulance", said) }
-        if (alertLive == null) { ui.bubble("正在幫您打 119"); voice.speak("好，正在幫您打一一九。") }
+        if (alertLive == null && announce) { ui.bubble("正在幫您打 119"); voice.speak("好，正在幫您打一一九。") }
         val go = ui.ambulanceCountdown(3)
         if (!go) {
-            ambulanceAsked = false
+            ambulanceAsked = false; elderLastResponse = now() // 按取消也算有反應：重新計時
             inc.say("系統", "撥 119 已取消（畫面上按了取消）", now()); ui.log("撥 119 已取消")
             scope.launch { cloud.saveIncident(inc, null, false) }
             return
@@ -769,8 +801,8 @@ class CareController(
     /** 警報中的「打 119」（用這支手機的 SIM 卡）。 */
     fun call119() {
         if (!prefs.real119) { // 測試模式：不撥真的急難專線
-            val line = "測試模式：沒有真的撥打 119（正式使用請到設定打開）"
-            ui.bubble(line); scope.launch { voice.speak("測試模式，沒有真的撥打一一九。") }
+            val line = "已通報 119（測試模式，未實際撥出；正式使用請到設定打開「真的撥 119」）"
+            ui.bubble(line); scope.launch { sayDuringAlert("${name}，已經幫您通報一一九，救護人員會過來，先不要亂動。") }
             incident?.let { inc -> inc.say("系統", line, now()); scope.launch { cloud.saveIncident(inc, null, false) } }
             return
         }
@@ -1341,6 +1373,7 @@ class CareController(
         const val DRIVE_EVERY_MS = 400L          // 邊轉邊看：每 0.4 秒看一次、送一段
         const val ALARM_BURST_MS = 10_000L        // 警報聲先響 10 秒
         const val ALARM_REPEAT_MS = 120_000L      // 沒人接手時每 2 分鐘再響一次
+        const val NO_RESPONSE_119_MS = 60_000L    // 警報後長輩 60 秒都沒反應（也沒家人接手）就自動通報 119
         const val TAG = "Neara"
         /** 即時語音：兩邊都沒說話 25 秒就結束；一次最長 20 分鐘。 */
         const val LIVE_IDLE_MS = 25_000L

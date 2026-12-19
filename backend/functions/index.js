@@ -93,13 +93,18 @@ async function sendRobotPush(token, data) {
 
 async function sendLine(to, text) {
   const token = LINE_TOKEN.value();
-  if (!token) return;
-  const r = await fetch("https://api.line.me/v2/bot/message/push", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ to, messages: [{ type: "text", text: text.slice(0, 4900) }] }),
-  });
-  if (!r.ok) logger.warn("LINE push failed", r.status, await r.text());
+  if (!token) return { ok: false, status: 0, body: "no token" };
+  try {
+    const r = await fetch("https://api.line.me/v2/bot/message/push", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ to, messages: [{ type: "text", text: text.slice(0, 4900) }] }),
+    });
+    if (r.ok) return { ok: true, status: r.status };
+    const body = await r.text();
+    logger.warn("LINE push failed", r.status, body);
+    return { ok: false, status: r.status, body };
+  } catch (e) { logger.warn("LINE push failed", e.message); return { ok: false, status: 0, body: e.message }; }
 }
 
 const asHttps = (e) => {

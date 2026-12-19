@@ -926,8 +926,24 @@ async function notifyUsers(deps, uids, msg, data) {
   const dead = [];
   const push = tokens.length ? await deps.sendPush(tokens, { ...msg, data: { ...data, level: msg.level } }, (t) => dead.push(t)) : 0;
   await dropDeadTokens(deps, dead, owner);
-  for (const l of lines) await deps.sendLine(l, `${msg.title}\n${msg.body}`);
-  return { users: [...new Set(uids)].length, push, line: lines.length, tokens: tokens.length, dead: dead.length };
+  let lineOk = 0, lineError = null;
+  for (const l of lines) {
+    const r = await deps.sendLine(l, `${msg.title}\n${msg.body}`);
+    if (!r || r.ok !== false) lineOk++; // 舊版 sendLine 不回傳結果：當作成功
+    else lineError = lineError || lineReason(r);
+  }
+  return { users: [...new Set(uids)].length, push, line: lines.length, lineOk, lineError, tokens: tokens.length, dead: dead.length };
+}
+
+/** LINE 傳送失敗的原因（給家屬 App 看）。 */
+function lineReason(r) {
+  const b = String(r.body || "");
+  if (r.status === 0 && b === "no token") return "後端沒有設定 LINE 金鑰";
+  if (r.status === 429 && /monthly limit/i.test(b)) return "這個月的 LINE 免費訊息額度已經用完";
+  if (r.status === 429) return "LINE 傳太快被暫時限制，稍後再試";
+  if (r.status === 401) return "LINE 金鑰失效，請重新設定 LINE_CHANNEL_TOKEN";
+  if (r.status === 400 || r.status === 403 || r.status === 404) return "這個 LINE 帳號收不到（可能封鎖了官方帳號或還沒加好友）";
+  return `LINE 回覆錯誤 ${r.status || ""}`.trim();
 }
 
 /**
@@ -951,7 +967,7 @@ async function sendTestPush(deps, uid) {
   if (user.lastTestPushAt && deps.now() - user.lastTestPushAt < 60 * 1000) throw new HttpError(429, "請稍等一分鐘再試");
   await deps.db.collection("users").doc(uid).set({ lastTestPushAt: deps.now() }, { merge: true });
   const r = await notifyUsers(deps, [uid], { level: "info", title: "測試通知", body: "看到這則，代表機器人打視訊、警報都能通知到這支手機。" }, { test: "1" });
-  return { ok: true, tokens: r.tokens, push: r.push, dead: r.dead, line: r.line };
+  return { ok: true, tokens: r.tokens, push: r.push, dead: r.dead, line: r.line, lineOk: r.lineOk, lineError: r.lineError };
 }
 
 /** 守護中心值班人員（role = guardian）。 */

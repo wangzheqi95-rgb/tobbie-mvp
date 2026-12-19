@@ -156,10 +156,17 @@ class Voice(private val ctx: Context, private val prefs: Prefs) {
 /** 警報聲（系統鬧鐘音量）。 */
 class AlarmSound {
     private var tone: ToneGenerator? = null
+    private var startedAt = 0L
     fun start() {
         stop()
         tone = runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 100) }.getOrNull()
         tone?.startTone(ToneGenerator.TONE_CDMA_EMERGENCY_RINGBACK)
+        startedAt = System.currentTimeMillis()
+    }
+    /** 這個警報音本身只響幾聲就停：每 1.5 秒重新起音，連續響到 stop()。 */
+    fun keepRinging() {
+        val t = tone ?: return
+        if (System.currentTimeMillis() - startedAt >= 1500) { t.stopTone(); t.startTone(ToneGenerator.TONE_CDMA_EMERGENCY_RINGBACK); startedAt = System.currentTimeMillis() }
     }
     fun stop() { tone?.stopTone(); tone?.release(); tone = null }
 }

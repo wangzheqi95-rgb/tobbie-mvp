@@ -67,9 +67,11 @@ class _SettingsPageState extends State<SettingsPage> {
       final r = Map<String, dynamic>.from((await functions.httpsCallable('sendTestPush').call()).data as Map);
       if (!mounted) return;
       final tokens = r['tokens'] ?? 0, push = r['push'] ?? 0, dead = r['dead'] ?? 0, line = r['line'] ?? 0;
+      final lineOk = r['lineOk'] ?? line, lineError = r['lineError'] as String?;
+      final lineText = line == 0 ? '還沒綁定' : lineError == null ? '傳出 $lineOk 則' : '傳出 $lineOk／$line 則，失敗原因：$lineError';
       await showDialog(context: context, builder: (_) => AlertDialog(
         title: const Text('測試通知'),
-        content: Text('推播：送到 $tokens 支手機，成功 $push 支${dead > 0 ? '（$dead 個舊的已失效，已刪掉）' : ''}\nLINE：$line 則\n\n'
+        content: Text('推播：送到 $tokens 支手機，成功 $push 支${dead > 0 ? '（$dead 個舊的已失效，已刪掉）' : ''}\nLINE：$lineText\n\n'
             '${push > 0 ? '幾秒內這支手機應該會跳出「測試通知」。沒跳出來，代表這支手機收不到，請檢查通知權限。' : '一支都沒送到：這支手機的家屬 App 收不到通知，機器人也沒辦法打視訊給你。'}'),
         actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('好'))],
       ));

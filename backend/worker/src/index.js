@@ -146,14 +146,20 @@ async function sendRobotPush(env, token, data, fetchFn) {
   try { return (await fcmSend(env, [{ token, data, android: { priority: "HIGH", ttl: "45s" } }], fetchFn)) > 0; } catch (e) { console.warn("robot push failed", e.message); return false; }
 }
 
+/** 傳 LINE：回傳 { ok, status, body }（失敗原因交給 handlers 翻成中文）。 */
 async function sendLine(env, to, text, fetchFn) {
-  if (!env.LINE_CHANNEL_TOKEN) return;
-  const r = await fetchFn("https://api.line.me/v2/bot/message/push", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.LINE_CHANNEL_TOKEN}` },
-    body: JSON.stringify({ to, messages: [{ type: "text", text: text.slice(0, 4900) }] }),
-  });
-  if (!r.ok) console.warn("LINE push failed", r.status, await r.text());
+  if (!env.LINE_CHANNEL_TOKEN) return { ok: false, status: 0, body: "no token" };
+  try {
+    const r = await fetchFn("https://api.line.me/v2/bot/message/push", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.LINE_CHANNEL_TOKEN}` },
+      body: JSON.stringify({ to, messages: [{ type: "text", text: text.slice(0, 4900) }] }),
+    });
+    if (r.ok) return { ok: true, status: r.status };
+    const body = await r.text();
+    console.warn("LINE push failed", r.status, body);
+    return { ok: false, status: r.status, body };
+  } catch (e) { console.warn("LINE push failed", e.message); return { ok: false, status: 0, body: e.message }; }
 }
 
 // ---------------------------------------------------------------- HTTP
