@@ -105,9 +105,8 @@ class WakeListener(
         old?.release()
     }
 
-    private fun configFor(level: String): KeywordSpotterConfig {
+    private fun configFor(level: String, dir: String = "kws", keywordsFile: String = "$dir/keywords.txt"): KeywordSpotterConfig {
         val s = WakeWords.sensitivity(level)
-        val dir = "kws"
         val cfg = KeywordSpotterConfig(
             featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
             modelConfig = OnlineModelConfig(
@@ -121,7 +120,7 @@ class WakeListener(
                 modelType = "zipformer2",
             ),
             maxActivePaths = 4,
-            keywordsFile = "$dir/keywords.txt",
+            keywordsFile = keywordsFile,
             keywordsScore = s.score,
             keywordsThreshold = s.threshold,
             numTrailingBlanks = 1,
@@ -255,14 +254,33 @@ class WakeListener(
     @Volatile var onHangUp: (() -> Unit)? = null
     @Volatile private var lastHangUpAt = 0L
 
+    private var callSpotterKeywords = ""
     @Synchronized fun startCallListening() {
         if (closed || callStream != null || hangUpKeywords.isBlank()) return
+        if (callSpotterKeywords != hangUpKeywords) { callSpotter?.release(); callSpotter = null; callSpotterKeywords = hangUpKeywords }
         runCatching {
-            val kws = callSpotter ?: KeywordSpotter(ctx.assets, configFor("mid")).also { callSpotter = it }
-            callStream = kws.createStream(hangUpKeywords).takeIf { it.ptr != 0L }
+            // 不能用 App 內建的關鍵詞檔：裡面有「小安」，sherpa 會把它跟掛斷詞合在一起，結果只叫名字就掛斷。
+            // 所以把模型複製到手機的檔案區，另外寫一份「只有掛斷詞」的關鍵詞檔。
+            val kws = callSpotter ?: KeywordSpotter(null, configFor("mid", callModelDir(), callKeywordsFile())).also { callSpotter = it }
+            callStream = kws.createStream().takeIf { it.ptr != 0L }
         }.onFailure { ui { log("通話中語音掛斷啟動失敗：${it.message}") } }
         if (callStream != null) trace?.invoke("通話中語音掛斷待命（說「$wakeWord，掛掉」）")
     }
+
+    private fun callModelDir(): String {
+        val dir = java.io.File(ctx.filesDir, "kws-call").apply { mkdirs() }
+        for (f in listOf("tokens.txt", "encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx")) {
+            val out = java.io.File(dir, f)
+            if (!out.exists() || out.length() == 0L) ctx.assets.open("kws/$f").use { i -> out.outputStream().use { i.copyTo(it) } }
+        }
+        return dir.absolutePath
+    }
+    private fun callKeywordsFile(): String {
+        val f = java.io.File(ctx.filesDir, "kws-call/hangup.txt")
+        f.writeText(hangUpKeywords.replace("/", "\n") + "\n")
+        return f.absolutePath
+    }
+    private fun isHangUpLabel(hit: String) = WakeWords.HANG_UP.keys.any { hit.endsWith(it) }
 
     @Synchronized fun stopCallListening() { callStream?.release(); callStream = null }
 
@@ -277,6 +295,7 @@ class WakeListener(
             val hit = kws.getResult(st).keyword
             if (hit.isNotBlank()) {
                 kws.reset(st)
+                if (!isHangUpLabel(hit)) { trace?.invoke("通話中聽到「$hit」，不是掛斷詞，略過"); continue }
                 val now = System.currentTimeMillis()
                 if (now - lastHangUpAt < 3000) continue
                 lastHangUpAt = now
