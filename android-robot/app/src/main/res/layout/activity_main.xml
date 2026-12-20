@@ -310,7 +310,16 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:layout_marginEnd="4dp"
-                    android:text="測試邊轉邊看：左轉 2 秒" />
+                    android:text="邊轉邊看：左轉 2 秒" />
+                <Button
+                    android:id="@+id/btnTestServoRight"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginEnd="4dp"
+                    android:text="邊轉邊看：右轉 2 秒" />
                 <Button
                     android:id="@+id/btnTestServoFwd"
                     style="@style/Widget.MaterialComponents.Button.OutlinedButton"
@@ -318,7 +327,7 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:layout_marginStart="4dp"
-                    android:text="測試邊轉邊看：前進 2 秒" />
+                    android:text="邊轉邊看：前進 2 秒" />
             </LinearLayout>
 
             <Button
