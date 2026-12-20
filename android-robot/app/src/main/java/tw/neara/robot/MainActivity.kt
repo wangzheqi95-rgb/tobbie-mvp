@@ -175,6 +175,27 @@ class MainActivity : AppCompatActivity(), CareUi {
         findViewById<Button>(R.id.btnTestFwd).setOnClickListener {
             log("測試：送出「前進 1 秒」"); care.cameraMoving(1000); lifecycleScope.launch { runCatching { care.chassis.forward(1000) }.onFailure { log("前進失敗：${it.message}") } }
         }
+        // 邊轉邊看測試：跟「跟著人」一樣每 0.4 秒送一小段，連送 2 秒；記下每段底盤的回應和花了多久，對照實際有沒有動
+        fun servoTest(label: String, rot: Double, v: Double) {
+            log("測試邊轉邊看：$label 開始")
+            care.cameraMoving(3000)
+            lifecycleScope.launch {
+                val t0 = System.currentTimeMillis()
+                var i = 0
+                while (System.currentTimeMillis() - t0 < 2000) {
+                    val s = System.currentTimeMillis()
+                    val r = runCatching { care.chassis.drive(rot, v) }.getOrElse { "失敗：${it.message}" }
+                    val took = System.currentTimeMillis() - s
+                    i++
+                    log("測試邊轉邊看 #$i（${s - t0}ms 送出，花 ${took}ms）：$r")
+                    kotlinx.coroutines.delay((400 - took).coerceAtLeast(0))
+                }
+                val r = runCatching { care.chassis.drive(0.0, 0.0) }.getOrElse { "失敗：${it.message}" }
+                log("測試邊轉邊看：$label 結束，送出停：$r")
+            }
+        }
+        findViewById<Button>(R.id.btnTestServoTurn).setOnClickListener { servoTest("左轉 2 秒", 90.0, 0.0) }
+        findViewById<Button>(R.id.btnTestServoFwd).setOnClickListener { servoTest("前進 2 秒", 0.0, 0.12) }
         // 喚醒測試：60 秒內只數聽到幾次喚醒詞（不開始聊天），現場比較靈敏度、收音模式用
         findViewById<Button>(R.id.btnWakeTest).setOnClickListener { b ->
             if (wakeTestUntil > System.currentTimeMillis()) return@setOnClickListener

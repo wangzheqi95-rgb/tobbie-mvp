@@ -308,11 +308,17 @@ class CareController(
         if (!d.still) cameraMoving(800)
         moving = true
         scope.launch {
-            try { chassis.drive(rot, d.velocity) }
+            try {
+                val r = chassis.drive(rot, d.velocity)
+                // 診斷：底盤回的不是 ok、或剛重新進入遙控，記下來（最多每 3 秒一次）
+                if (r != null && (!r.contains("ok") || r.contains("遙控")) && now() - lastDriveNote > 3000) { lastDriveNote = now(); ui.log("邊轉邊看：$r") }
+            }
             catch (e: Exception) { ui.log("跟隨移動失敗：${e.message}"); driving = false; servo.reset() }
             finally { moving = false }
         }
     }
+
+    private var lastDriveNote = 0L
 
     /** 底盤要動 ms 毫秒：動的時候和停下後 2 秒，跌倒偵測不算「往下掉／消失」（畫面會晃、人會被轉出畫面）。 */
     fun cameraMoving(ms: Int) { detector.cameraMoving(now() + ms + 2000) }

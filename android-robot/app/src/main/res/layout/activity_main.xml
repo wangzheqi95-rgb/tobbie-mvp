@@ -298,6 +298,29 @@
                     android:text="測試：後退 1 秒" />
             </LinearLayout>
 
+            <!-- 邊轉邊看測試：跟「跟著人」同一種送法（每 0.4 秒一小段），看底盤有沒有照做 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+                <Button
+                    android:id="@+id/btnTestServoTurn"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginEnd="4dp"
+                    android:text="測試邊轉邊看：左轉 2 秒" />
+                <Button
+                    android:id="@+id/btnTestServoFwd"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="4dp"
+                    android:text="測試邊轉邊看：前進 2 秒" />
+            </LinearLayout>
+
             <Button
                 android:id="@+id/btnWakeTest"
                 style="@style/Widget.MaterialComponents.Button.OutlinedButton"

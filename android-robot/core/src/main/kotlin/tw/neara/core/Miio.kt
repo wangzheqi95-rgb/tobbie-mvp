@@ -233,14 +233,16 @@ class RoborockS6(
      * 兩個都是 0＝停（送一個很短的 0 速度指令）。
      */
     @Synchronized
-    fun driveStep(rotationDegPerSec: Double, velocity: Double, holdMs: Int = STREAM_HOLD_MS) {
+    fun driveStep(rotationDegPerSec: Double, velocity: Double, holdMs: Int = STREAM_HOLD_MS): String {
         val v = velocity.coerceIn(-MAX_VELOCITY, MAX_VELOCITY)
         val omega = Math.round(Math.toRadians(rotationDegPerSec.coerceIn(-180.0, 180.0)) * 10) / 10.0
         val ms = if (omega == 0.0 && v == 0.0) 100 else holdMs
-        fun move() { seq += 1; send("app_rc_move", """[{"omega":$omega,"velocity":$v,"duration":$ms,"seqnum":$seq}]""") }
+        fun move(): String { seq += 1; return send("app_rc_move", """[{"omega":$omega,"velocity":$v,"duration":$ms,"seqnum":$seq}]""") }
+        val opened = !rcOpen
         if (!rcOpen) startRc()
-        try { move() } catch (e: MiioException) { rcOpen = false; startRc(); move() }
+        val r = try { move() } catch (e: MiioException) { rcOpen = false; startRc(); "重新進入遙控後：" + move() }
         lastRcAt = clock()
+        return (if (opened) "（剛進入遙控）" else "") + "omega=$omega v=$v seq=$seq → " + r.take(80)
     }
 
     private fun startRc() {
