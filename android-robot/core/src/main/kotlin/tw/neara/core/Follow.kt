@@ -102,6 +102,38 @@ fun torsoRatio(p: Pose, minVis: Float = 0.3f): Double? {
 }
 
 /**
+ * 身體大小（換算成「軀幹佔畫面高度」的比例，跟 torsoRatio 同一把尺）：肩寬和軀幹長度一起看。
+ * 靠很近時髖部常常出畫面、彎腰時軀幹變短，只看軀幹會忽大忽小；肩寬不受這兩種情況影響。
+ * 側身時肩寬變窄，所以兩個取大的。肩寬約是軀幹長度的 0.78 倍（成人肩寬約 39 公分、肩到髖約 50 公分）。
+ * aspect＝畫面寬／高，把 x 換成跟 y 一樣的單位。都看不清楚回傳 null。
+ */
+fun bodySize(p: Pose, aspect: Double, minVis: Float = 0.3f): Double? {
+    if (p.size < 25) return null
+    val shOk = p[11].visibility >= minVis && p[12].visibility >= minVis
+    val hpOk = p[23].visibility >= minVis && p[24].visibility >= minVis
+    val shoulder = if (shOk) abs(p[11].x - p[12].x) * aspect / SHOULDER_PER_TORSO else null
+    val torso = if (shOk && hpOk) {
+        val dx = ((p[11].x + p[12].x) - (p[23].x + p[24].x)) / 2.0 * aspect
+        val dy = ((p[11].y + p[12].y) - (p[23].y + p[24].y)) / 2.0
+        kotlin.math.hypot(dx, dy)
+    } else null
+    return listOfNotNull(shoulder, torso).maxOrNull()
+}
+const val SHOULDER_PER_TORSO = 0.78
+
+/** 取最近 windowMs 內的中間值：單張畫面的誤判（忽大忽小）不會帶著底盤走。 */
+class MedianWindow(private val windowMs: Long = 1000) {
+    private val buf = ArrayDeque<Pair<Long, Double>>()
+    fun add(t: Long, v: Double): Double {
+        buf.addLast(t to v)
+        while (buf.isNotEmpty() && t - buf.first().first > windowMs) buf.removeFirst()
+        val sorted = buf.map { it.second }.sorted()
+        return sorted[sorted.size / 2]
+    }
+    fun reset() = buf.clear()
+}
+
+/**
  * 要跟的人：肩膀和髖部都看得很清楚（可信度 ≥ minVis）的才算，避免把椅子、衣服、海報當成人；
  * 好幾個人的時候跟最近的（軀幹最大）。都不夠清楚就回傳 null（當作沒看到人）。
  */
@@ -123,8 +155,10 @@ data class Drive(val rot: Double, val velocity: Double) {
 data class ServoConfig(
     val startZone: Double = 0.15,
     val stopZone: Double = 0.08,
-    val degPerUnit: Double = 250.0,   // 偏離 0.1（畫面寬度 10%）→ 每秒轉 25 度
-    val minRot: Double = 20.0, val maxRot: Double = 90.0,
+    val degPerUnit: Double = 150.0,   // 偏離 0.1（畫面寬度 10%）→ 每秒轉 15 度；靠近中間自然變慢
+    val minRot: Double = 20.0, val maxRot: Double = 45.0, // 最快每秒 45 度：畫面慢 0.4 秒，太快會轉過頭
+    val hfovDeg: Double = 60.0,       // 鏡頭水平視角
+    val latencyMs: Long = 400,        // 從拍到畫面到算出位置大約慢多少（延遲補償用）
     val far: Double = 0.20, val farStop: Double = 0.28,
     val back: Double = 0.40, val backStop: Double = 0.35,
     val backEnabled: Boolean = true,
@@ -134,11 +168,37 @@ data class ServoConfig(
 class FollowServo(var cfg: ServoConfig = ServoConfig()) {
     private var turning = false
     private var linear = 0 // 1 前進中、-1 後退中、0 沒有
+    /** 送出去的轉向指令（開始時間、每秒幾度、持續多久），用來推算「畫面還沒反映到的」已轉角度。 */
+    private val sentTurns = ArrayDeque<Triple<Long, Double, Int>>()
 
-    /** px：人的水平位置（0–1，null＝看不到）；torso：軀幹佔畫面高度比例。回傳這一小段要怎麼動（STOP＝停）。 */
-    fun update(px: Double?, torso: Double?, lying: Boolean): Drive {
+    /** 呼叫端真的把指令送給底盤時告訴我（沒送出去的不算）。 */
+    fun sent(t: Long, rot: Double, holdMs: Int) {
+        sentTurns.addLast(Triple(t, rot, holdMs))
+        while (sentTurns.size > 20) sentTurns.removeFirst()
+    }
+
+    /** 在 [from, to] 這段時間裡底盤轉了幾度（後一個指令會取代前一個；正＝左轉）。 */
+    fun turnedDeg(from: Long, to: Long): Double {
+        val list = sentTurns.toList()
+        var deg = 0.0
+        for (i in list.indices) {
+            val (start, rot, hold) = list[i]
+            val end = minOf(start + hold, if (i + 1 < list.size) list[i + 1].first else Long.MAX_VALUE)
+            val a = maxOf(start, from); val b = minOf(end, to)
+            if (b > a) deg += rot * (b - a) / 1000.0
+        }
+        return deg
+    }
+
+    /**
+     * px：人的水平位置（0–1，null＝看不到）；torso：身體大小（已濾波）；t：現在時間（給延遲補償用，null＝不補償）。
+     * 延遲補償：畫面大約慢 latencyMs，這段時間底盤已經轉的角度畫面還看不到，先把它算進去再決定要不要繼續轉。
+     */
+    fun update(px: Double?, torso: Double?, lying: Boolean, t: Long? = null): Drive {
         if (px == null) { turning = false; linear = 0; return Drive.STOP }
-        val e = px - 0.5
+        // 左轉（正）會讓人在畫面往右移（px 變大）
+        val comp = if (t != null) turnedDeg(t - cfg.latencyMs, t) / cfg.hfovDeg else 0.0
+        val e = px + comp - 0.5
         val off = abs(e)
         turning = if (turning) off > cfg.stopZone else off > cfg.startZone
         val rot = if (!turning) 0.0 else {
@@ -158,5 +218,5 @@ class FollowServo(var cfg: ServoConfig = ServoConfig()) {
         return Drive(rot, v)
     }
 
-    fun reset() { turning = false; linear = 0 }
+    fun reset() { turning = false; linear = 0; sentTurns.clear() }
 }

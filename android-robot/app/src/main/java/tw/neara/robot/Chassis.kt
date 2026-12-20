@@ -103,7 +103,7 @@ class S6Chassis(ip: String, tokenHex: String) : Chassis {
         io { s6.remoteMove(sign * RoborockS6.TURN_DEG_PER_SEC, 0.0, ms) }
     }
     override suspend fun forward(ms: Int) { io { s6.remoteMove(0.0, RoborockS6.MAX_VELOCITY, ms) } } // 0.15 m/s
-    override suspend fun drive(rotDegPerSec: Double, velocity: Double): String? = io { s6.driveStep(rotDegPerSec, velocity) }
+    override suspend fun drive(rotDegPerSec: Double, velocity: Double): String? = io { s6.driveStep(rotDegPerSec, velocity, RoborockS6.SERVO_HOLD_MS) }
     override suspend fun halt() { s6.requestAbort(); io { s6.stopRc() } }
     override suspend fun backward(ms: Int) { io { s6.remoteMove(0.0, -RoborockS6.BACK_VELOCITY, ms) } } // 0.1 m/s
     override suspend fun volume(): Int? = io { s6.soundVolume() }

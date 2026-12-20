@@ -282,6 +282,8 @@ class RoborockS6(
         /** 連續送指令：每 0.4 秒送一次、每次持續 0.6 秒（前後重疊 0.2 秒，中間不會停）。實測後可再調。 */
         const val STREAM_EVERY_MS = 400
         const val STREAM_HOLD_MS = 600
+        /** 邊轉邊看每段持續 0.4 秒：短一點，畫面看到對正時多轉的量比較少。 */
+        const val SERVO_HOLD_MS = 400
         const val TURN_DEG_PER_SEC = 90.0
         /** 後退用慢速（後面沒有避障）。 */
         const val BACK_VELOCITY = 0.1

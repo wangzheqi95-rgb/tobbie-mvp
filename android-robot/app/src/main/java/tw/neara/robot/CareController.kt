@@ -12,6 +12,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import tw.neara.core.Activity
+import tw.neara.core.MedianWindow
+import tw.neara.core.RoborockS6
+import tw.neara.core.bodySize
 import tw.neara.core.ActivityTracker
 import tw.neara.core.Answer
 import tw.neara.core.CareTrigger
@@ -105,6 +108,8 @@ class CareController(
     /** 跟著長輩轉向、靠近（有底盤時）。 */
     private val follower = FollowPlanner()   // 看不到人時「找人」（每次轉一點，最多一圈）
     private val servo = FollowServo()        // 看得到人時「邊轉邊看」
+    private val sizeFilter = MedianWindow(1000) // 身體大小取最近 1 秒中間值
+    private var lastSeenAt = 0L
     @Volatile private var driving = false    // 邊轉邊看正在動
     @Volatile private var searchTurning = false // 找人的轉動正在進行（看到人可以中斷）
     private var lastDriveAt = 0L
@@ -265,11 +270,17 @@ class CareController(
         if (servo.cfg.far != far || servo.cfg.backEnabled != back)
             servo.cfg = ServoConfig(far = far, farStop = far + 0.08, back = maxOf(far + 0.15, 0.40), backStop = maxOf(far + 0.15, 0.40) - 0.05, backEnabled = back)
         if (m != null) {
-            // 看得到人：邊轉邊看（每 0.4 秒用最新的位置決定這一小段怎麼動）
+            // 看得到人：邊轉邊看（每 0.3 秒用最新的位置決定這一小段怎麼動）
+            lastSeenAt = t
             follower.update(m.hipX, torso, lying, t) // 只用來記「什麼時候還看得到人」，它的動作不執行
-            servoStep(servo.update(m.hipX, torso, lying), t)
+            // 大小：肩寬＋軀幹一起看，再取最近 1 秒的中間值，單張畫面忽大忽小不會帶著底盤前後晃
+            val size = person?.let { bodySize(it, aspect) }?.let { sizeFilter.add(t, it) }
+            servoStep(servo.update(m.hipX, size, lying, t), t)
             return
         }
+        // 人一閃而過沒抓到：0.7 秒內先當作還在，不送「停」（正在送的那一小段 0.4 秒後自己會停）
+        if (t - lastSeenAt < LOST_GRACE_MS) return
+        sizeFilter.reset()
         if (driving) { servoStep(Drive.STOP, t); servo.reset() } // 轉到一半人不見了：馬上停
         // 找人轉到一半看到像人的骨架：馬上停，不把這一下轉完
         if (candidate && searchTurning) { searchTurning = false; scope.launch { runCatching { chassis.halt() } }; ui.log("找人：看到像人的骨架，先停下確認") }
@@ -305,6 +316,7 @@ class CareController(
         decisionSkip = if (d.velocity != 0.0) "v=%.2f".format(d.velocity) else ""
         driving = !d.still
         lastDriveAt = t
+        servo.sent(t, d.rot, if (d.still) 0 else RoborockS6.SERVO_HOLD_MS) // 延遲補償要知道送了什麼（畫面座標的方向）
         if (!d.still) cameraMoving(800)
         moving = true
         scope.launch {
@@ -1376,7 +1388,8 @@ class CareController(
     companion object {
         /** 回答「沒事」後，多久內不再因「消失」詢問。 */
         const val VANISH_MUTE_MS = 10 * 60_000L
-        const val DRIVE_EVERY_MS = 400L          // 邊轉邊看：每 0.4 秒看一次、送一段
+        const val DRIVE_EVERY_MS = 300L          // 邊轉邊看：每 0.3 秒看一次、送一段（每段持續 0.4 秒）
+        const val LOST_GRACE_MS = 700L           // 人一閃不見 0.7 秒內先當作還在
         const val ALARM_BURST_MS = 10_000L        // 警報聲先響 10 秒
         const val ALARM_REPEAT_MS = 120_000L      // 沒人接手時每 2 分鐘再響一次
         const val NO_RESPONSE_119_MS = 60_000L    // 警報後長輩 60 秒都沒反應（也沒家人接手）就自動通報 119
