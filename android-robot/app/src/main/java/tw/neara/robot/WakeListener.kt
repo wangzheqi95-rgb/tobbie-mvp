@@ -261,10 +261,14 @@ class WakeListener(
         runCatching {
             // 不能用 App 內建的關鍵詞檔：裡面有「小安」，sherpa 會把它跟掛斷詞合在一起，結果只叫名字就掛斷。
             // 所以把模型複製到手機的檔案區，另外寫一份「只有掛斷詞」的關鍵詞檔。
-            val kws = callSpotter ?: KeywordSpotter(null, configFor("mid", callModelDir(), callKeywordsFile())).also { callSpotter = it }
+            val kws = callSpotter ?: KeywordSpotter(null, configFor("high", callModelDir(), callKeywordsFile())).also { callSpotter = it }
             callStream = kws.createStream().takeIf { it.ptr != 0L }
         }.onFailure { ui { log("通話中語音掛斷啟動失敗：${it.message}") } }
-        if (callStream != null) trace?.invoke("通話中語音掛斷待命（說「$wakeWord，掛掉」）")
+        if (callStream != null) {
+            trace?.invoke("通話中語音掛斷待命（說「$wakeWord，掛掉」）｜關鍵詞：${hangUpKeywords.replace("/", "；")}")
+            callStartedAt = System.currentTimeMillis(); callGotAudio = false; diagAt = 0L
+            ui { android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ if (callStream != null && !callGotAudio) trace?.invoke("通話中 6 秒都沒收到麥克風聲音（視訊沒把聲音交過來）") }, 6000) }
+        }
     }
 
     private fun callModelDir(): String {
@@ -284,12 +288,28 @@ class WakeListener(
 
     @Synchronized fun stopCallListening() { callStream?.release(); callStream = null }
 
-    /** 視訊的錄音執行緒呼叫：pcm 是 16 位元、16kHz 單聲道。 */
-    @Synchronized fun feedCall(pcm: ShortArray, n: Int) {
+    // 診斷：每 5 秒記一次收到多少聲音、多大聲，方便查「說了沒反應」
+    private var diagAt = 0L; private var diagSamples = 0L; private var diagPeak = 0; private var diagRate = 0
+    private var callStartedAt = 0L; private var callGotAudio = false
+
+    /** 視訊的錄音執行緒呼叫：pcm 是 16 位元單聲道，rate 是取樣率（負數＝格式不支援）。 */
+    @Synchronized fun feedCall(pcm: ShortArray, n: Int, rate: Int) {
+        if (rate <= 0) { trace?.invoke("通話中收音格式不支援（每個樣本 ${-rate} 位元組）"); return }
         val st = callStream ?: return
         val kws = callSpotter ?: return
+        callGotAudio = true
+        val now0 = System.currentTimeMillis()
+        diagSamples += n; diagRate = rate
+        for (i in 0 until n) { val a = kotlin.math.abs(pcm[i].toInt()); if (a > diagPeak) diagPeak = a }
+        if (now0 - diagAt > 5000) {
+            if (diagAt != 0L) {
+                val db = if (diagPeak > 0) (20 * kotlin.math.log10(diagPeak / 32768.0)).toInt() else -99
+                trace?.invoke("通話中收音：${"%.1f".format(diagSamples.toDouble() / rate)} 秒、${rate}Hz、最大 $db dB")
+            }
+            diagAt = now0; diagSamples = 0; diagPeak = 0
+        }
         val f = FloatArray(n) { pcm[it] / 32768f }
-        st.acceptWaveform(f, 16000)
+        st.acceptWaveform(f, rate)
         while (kws.isReady(st)) {
             kws.decode(st)
             val hit = kws.getResult(st).keyword

@@ -720,7 +720,7 @@ class MainActivity : AppCompatActivity(), CareUi {
                     onEvent = { msg -> runOnUiThread { if (joined) callText.text = "與 $callFrom 視訊中｜$msg" } },
                     onRemoteLeft = { endCall(notify = true) },
                     onRemoteJoined = { joined = true; stopRingback(); callText.text = "與 $callFrom 視訊中" },
-                    onMicPcm = { pcm, n -> wake?.feedCall(pcm, n) })
+                    onMicPcm = { pcm, n, rate -> wake?.feedCall(pcm, n, rate) })
                 runCatching { vc.join(r.getString("appId"), r.getString("channel"), r.getString("token"), r.getInt("uid")) }
                     .onFailure { log("視訊無法啟動：${it.message}"); endCall(notify = true); voice.speak("現在打不過去，晚點再試試看好嗎？"); return@launch }
                 videoCall = vc
@@ -764,7 +764,7 @@ class MainActivity : AppCompatActivity(), CareUi {
             val vc = VideoCall(this@MainActivity, findViewById<FrameLayout>(R.id.remoteVideo),
                 onEvent = { msg -> runOnUiThread { callText.text = "與 $callFrom 視訊中｜$msg" } },
                 onRemoteLeft = { endCall(notify = true) },
-                onMicPcm = { pcm, n -> wake?.feedCall(pcm, n) })
+                onMicPcm = { pcm, n, rate -> wake?.feedCall(pcm, n, rate) })
             runCatching { vc.join(r.getString("appId"), r.getString("channel"), r.getString("token"), r.getInt("uid")) }
                 .onFailure { log("視訊無法啟動：${it.message}"); cloud.callAction(id, "end"); callId = null; return@launch }
             videoCall = vc
