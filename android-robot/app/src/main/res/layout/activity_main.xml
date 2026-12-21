@@ -330,6 +330,14 @@
                     android:text="邊轉邊看：前進 2 秒" />
             </LinearLayout>
 
+            <!-- 距離校正：站在某個距離不動，按一下記 5 秒（日誌會寫出軀幹、肩寬、腳踝高度） -->
+            <Button
+                android:id="@+id/btnCalib"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="距離校正：站好後按，記 5 秒" />
+
             <Button
                 android:id="@+id/btnWakeTest"
                 style="@style/Widget.MaterialComponents.Button.OutlinedButton"

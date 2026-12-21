@@ -15,6 +15,8 @@ import tw.neara.core.Activity
 import tw.neara.core.MedianWindow
 import tw.neara.core.RoborockS6
 import tw.neara.core.bodySize
+import tw.neara.core.shoulderWidth
+import tw.neara.core.ankleY
 import tw.neara.core.ActivityTracker
 import tw.neara.core.Answer
 import tw.neara.core.CareTrigger
@@ -241,6 +243,7 @@ class CareController(
         val candidate = target == null && poses.any { p -> measure(p, aspect, detector.cfg.minVisibility) != null && PersonCheck.plausible(p, aspect, detector.cfg.minVisibility) }
         follow(target, aspect, t, candidate)
         vision?.let { logVision(it, poses, aspect, t, target != null) }
+        calibrate(poses, aspect, t)
         if (waitUpright && t > waitUprightUntil) waitUpright = false
         val armed = state in setOf(CareState.MONITOR, CareState.SUSPECT, CareState.CHAT) && t > cooldownUntil && !waitUpright
         when (val o = detector.update(poses, t, aspect, armed)) {
@@ -275,6 +278,7 @@ class CareController(
             follower.update(m.hipX, torso, lying, t) // 只用來記「什麼時候還看得到人」，它的動作不執行
             // 大小：肩寬＋軀幹一起看，再取最近 1 秒的中間值，單張畫面忽大忽小不會帶著底盤前後晃
             val size = person?.let { bodySize(it, aspect) }?.let { sizeFilter.add(t, it) }
+            lastSizeF = size
             servoStep(servo.update(m.hipX, size, lying, t), t)
             return
         }
@@ -331,6 +335,24 @@ class CareController(
     }
 
     private var lastDriveNote = 0L
+    private var lastSizeF: Double? = null
+
+    // ---------------------------------------------------------------- 距離校正
+    // 長輩站在某個距離不動，按一下記 5 秒：記下軀幹、肩寬、腳踝高度的中間值，用來決定前進／後退的門檻
+    private var calibUntil = 0L
+    private var calibNo = 0
+    private val calibRows = mutableListOf<DoubleArray>()
+    fun startCalibration() { calibNo++; calibRows.clear(); calibUntil = now() + 5000; ui.log("距離校正 #$calibNo：開始記 5 秒，請站著不動") }
+    private fun calibrate(poses: List<Pose>, aspect: Double, t: Long) {
+        if (calibUntil == 0L) return
+        val best = poses.maxByOrNull { shoulderWidth(it, aspect) ?: 0.0 }
+        if (best != null) calibRows += doubleArrayOf(torsoRatio(best, 0.3f) ?: -1.0, shoulderWidth(best, aspect) ?: -1.0, ankleY(best) ?: -1.0, bodySize(best, aspect) ?: -1.0)
+        if (t < calibUntil) return
+        calibUntil = 0L
+        fun med(i: Int): String { val v = calibRows.map { it[i] }.filter { it >= 0 }.sorted(); return if (v.isEmpty()) "看不到" else "%.3f（%d 張）".format(v[v.size / 2], v.size) }
+        fun spread(i: Int): String { val v = calibRows.map { it[i] }.filter { it >= 0 }.sorted(); return if (v.size < 4) "" else "，範圍 %.3f–%.3f".format(v[v.size / 10], v[v.size * 9 / 10]) }
+        ui.log("距離校正 #$calibNo 結果：軀幹 ${med(0)}${spread(0)}｜肩寬 ${med(1)}${spread(1)}｜腳踝高度 ${med(2)}${spread(2)}｜目前用的大小 ${med(3)}${spread(3)}")
+    }
 
     /** 底盤要動 ms 毫秒：動的時候和停下後 2 秒，跌倒偵測不算「往下掉／消失」（畫面會晃、人會被轉出畫面）。 */
     fun cameraMoving(ms: Int) { detector.cameraMoving(now() + ms + 2000) }
@@ -358,6 +380,7 @@ class CareController(
             verified = verifier.verified(t), confirmed = detector.confirmed, target = hasTarget,
             activity = tracker.activity.label, move = decision, moveMs = decisionMs,
             search = follower.searches, moving = moving, skipped = decisionSkip,
+            shW = best?.let { shoulderWidth(it, aspect) }, ankY = best?.let { ankleY(it) }, sizeF = lastSizeF,
         )
         rec.record(row, poses, snapshot)
     }

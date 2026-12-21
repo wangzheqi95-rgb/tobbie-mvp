@@ -28,16 +28,19 @@ data class VisionRow(
     val search: Int,             // 找人第幾次（0＝沒在找）
     val moving: Boolean,         // 底盤正在動（前一個動作還沒做完）
     val skipped: String,         // 有決定但沒執行的原因（例如 busy＝底盤還在動）
+    val shW: Double? = null,     // 肩寬佔畫面高度比例（遠近）
+    val ankY: Double? = null,    // 腳踝在畫面的高度（0 上、1 下；看不到留白）
+    val sizeF: Double? = null,   // 跟隨實際用的大小（濾波後）
 ) {
     fun csv(): String = listOf(
         isoTime(t), state, poses, n(bestPx), n(torso), n(deg, 0), n(visSh), n(visHip), b(plausible),
         n(segHead), n(segBody), b(segOk), segAgeMs ?: "", b(verified), b(confirmed), b(target),
-        activity, move, moveMs ?: "", search, b(moving), skipped,
+        activity, move, moveMs ?: "", search, b(moving), skipped, n(shW), n(ankY), n(sizeF),
     ).joinToString(",") { esc(it.toString()) }
 
     companion object {
         const val HEADER = "time,state,poses,px,torso,deg,vis_shoulder,vis_hip,plausible," +
-            "seg_head,seg_body,seg_ok,seg_age_ms,verified,confirmed,target,activity,move,move_ms,search,moving,skipped"
+            "seg_head,seg_body,seg_ok,seg_age_ms,verified,confirmed,target,activity,move,move_ms,search,moving,skipped,shoulder_w,ankle_y,size_f"
         private fun n(v: Number?, digits: Int = 3): String = v?.let { "%.${digits}f".format(it.toDouble()) } ?: ""
         private fun b(v: Boolean?): String = when (v) { true -> "1"; false -> "0"; null -> "" }
         private fun esc(s: String) = if (s.any { it == ',' || it == '"' || it == '\n' }) "\"" + s.replace("\"", "\"\"") + "\"" else s

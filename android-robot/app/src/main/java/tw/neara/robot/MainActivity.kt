@@ -196,6 +196,7 @@ class MainActivity : AppCompatActivity(), CareUi {
         }
         findViewById<Button>(R.id.btnTestServoTurn).setOnClickListener { servoTest("左轉 2 秒", 90.0, 0.0) }
         findViewById<Button>(R.id.btnTestServoRight).setOnClickListener { servoTest("右轉 2 秒", -90.0, 0.0) }
+        findViewById<Button>(R.id.btnCalib).setOnClickListener { if (started) care.startCalibration() }
         findViewById<Button>(R.id.btnTestServoFwd).setOnClickListener { servoTest("前進 2 秒", 0.0, 0.12) }
         // 喚醒測試：60 秒內只數聽到幾次喚醒詞（不開始聊天），現場比較靈敏度、收音模式用
         findViewById<Button>(R.id.btnWakeTest).setOnClickListener { b ->

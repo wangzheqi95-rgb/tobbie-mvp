@@ -121,6 +121,19 @@ fun bodySize(p: Pose, aspect: Double, minVis: Float = 0.3f): Double? {
 }
 const val SHOULDER_PER_TORSO = 0.78
 
+/** 肩寬佔畫面高度的比例（x 用 aspect 換成跟 y 同單位）；看不清楚回傳 null。 */
+fun shoulderWidth(p: Pose, aspect: Double, minVis: Float = 0.5f): Double? {
+    if (p.size < 13 || p[11].visibility < minVis || p[12].visibility < minVis) return null
+    return abs(p[11].x - p[12].x) * aspect
+}
+
+/** 兩腳踝的平均高度（0 上、1 下）；腳踝看不清楚回傳 null。 */
+fun ankleY(p: Pose, minVis: Float = 0.3f): Double? {
+    if (p.size < 29) return null
+    val ys = listOf(27, 28).filter { p[it].visibility >= minVis }.map { p[it].y.toDouble() }
+    return if (ys.isEmpty()) null else ys.average()
+}
+
 /** 取最近 windowMs 內的中間值：單張畫面的誤判（忽大忽小）不會帶著底盤走。 */
 class MedianWindow(private val windowMs: Long = 1000) {
     private val buf = ArrayDeque<Pair<Long, Double>>()
