@@ -342,7 +342,7 @@ class CareController(
     private var calibUntil = 0L
     private var calibNo = 0
     private val calibRows = mutableListOf<DoubleArray>()
-    fun startCalibration() { calibNo++; calibRows.clear(); calibUntil = now() + 5000; ui.log("距離校正 #$calibNo：開始記 5 秒，請站著不動") }
+    fun startCalibration() { calibNo++; calibRows.clear(); calibUntil = now() + 5000; ui.log("距離校正 #$calibNo：開始記 5 秒，請站著不動"); ui.bubble("距離校正 #$calibNo：記錄中，請站著不動 5 秒…") }
     private fun calibrate(poses: List<Pose>, aspect: Double, t: Long) {
         if (calibUntil == 0L) return
         val best = poses.maxByOrNull { shoulderWidth(it, aspect) ?: 0.0 }
@@ -351,6 +351,7 @@ class CareController(
         calibUntil = 0L
         fun med(i: Int): String { val v = calibRows.map { it[i] }.filter { it >= 0 }.sorted(); return if (v.isEmpty()) "看不到" else "%.3f（%d 張）".format(v[v.size / 2], v.size) }
         fun spread(i: Int): String { val v = calibRows.map { it[i] }.filter { it >= 0 }.sorted(); return if (v.size < 4) "" else "，範圍 %.3f–%.3f".format(v[v.size / 10], v[v.size * 9 / 10]) }
+        ui.bubble("距離校正 #$calibNo 完成（肩寬 ${med(1)}）")
         ui.log("距離校正 #$calibNo 結果：軀幹 ${med(0)}${spread(0)}｜肩寬 ${med(1)}${spread(1)}｜腳踝高度 ${med(2)}${spread(2)}｜目前用的大小 ${med(3)}${spread(3)}")
     }
 
