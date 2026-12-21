@@ -16,6 +16,7 @@ import tw.neara.core.MedianWindow
 import tw.neara.core.RoborockS6
 import tw.neara.core.bodySize
 import tw.neara.core.shoulderWidth
+import tw.neara.core.followSize
 import tw.neara.core.ankleY
 import tw.neara.core.ActivityTracker
 import tw.neara.core.Answer
@@ -279,9 +280,9 @@ class CareController(
             // 看得到人：邊轉邊看（每 0.3 秒用最新的位置決定這一小段怎麼動）
             lastSeenAt = t
             follower.update(m.hipX, torso, lying, t) // 只用來記「什麼時候還看得到人」，它的動作不執行
-            // 遠近：肩寬（鏡頭在地上往上看，軀幹長度在近距離會被壓扁），取最近 1 秒中間值，單張畫面忽大忽小不會帶著底盤前後晃
-            // 肩膀看不清楚＝不知道遠近，這一段只轉向、不前後動
-            val size = person?.let { shoulderWidth(it, aspect) }?.let { sizeFilter.add(t, it) }
+            // 遠近：肩寬和「軀幹 ÷ 1.46」取大的（側身時肩寬變窄靠軀幹、太近時軀幹被壓扁靠肩寬），
+            // 取最近 1 秒中間值，單張畫面忽大忽小不會帶著底盤前後晃；都看不清楚＝不知道遠近，只轉向、不前後動
+            val size = person?.let { followSize(it, aspect) }?.let { sizeFilter.add(t, it) }
             lastSizeF = size
             servoStep(servo.update(m.hipX, size, lying, t), t)
             return

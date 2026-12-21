@@ -315,6 +315,15 @@ fun main(args: Array<String>) {
         val mw = MedianWindow(1000)
         mw.add(0, 0.25); mw.add(250, 0.26); mw.add(500, 0.51)
         check("大小濾波：單張跳到 0.51 不會帶走", mw.add(750, 0.27) in 0.25..0.27)
+        run {
+            fun pose(shL: Float, shR: Float, shY: Float, hipY: Float) = List(33) { i -> when (i) {
+                11 -> Landmark(shL, shY, 0.9f); 12 -> Landmark(shR, shY, 0.9f)
+                23 -> Landmark(0.48f, hipY, 0.9f); 24 -> Landmark(0.52f, hipY, 0.9f); else -> Landmark(0.5f, 0.9f, 0.1f) } }
+            val side = followSize(pose(0.49f, 0.51f, 0.40f, 0.6f), 1.0)!! // 側身：肩寬只剩 0.02，軀幹 0.2
+            check("跟隨遠近：側身時用軀幹換算，不會誤以為很遠", kotlin.math.abs(side - 0.2 / 1.46) < 0.005, "$side")
+            val close = followSize(pose(0.2f, 0.8f, 0.40f, 0.45f), 1.0)!! // 很近：軀幹被壓扁，肩寬 0.6
+            check("跟隨遠近：很近時用肩寬", kotlin.math.abs(close - 0.6) < 0.005, "$close")
+        }
         check("身體大小：靠近時髖部出畫面，改用肩寬", bodySize(List(33) { i -> when (i) { 11 -> Landmark(0.3f, 0.3f, 0.9f); 12 -> Landmark(0.7f, 0.3f, 0.9f); else -> Landmark(0.5f, 0.9f, 0.1f) } }, 1.0)?.let { kotlin.math.abs(it - 0.4 / 0.78) < 0.01 } == true)
         check("閉環：看不到人馬上停", sv.update(null, null, false).still)
         val f = FollowServo()

@@ -127,6 +127,15 @@ fun shoulderWidth(p: Pose, aspect: Double, minVis: Float = 0.5f): Double? {
     return abs(p[11].x - p[12].x) * aspect
 }
 
+/**
+ * 跟隨用的遠近（肩寬的單位）：肩寬和「軀幹 ÷ 1.46」取大的。
+ * 側身時肩寬變窄 → 靠軀幹；太近時軀幹被壓扁（鏡頭在地上往上看）→ 靠肩寬。
+ * 1.46：2026-12-21 正面站 1／1.5／2／3 公尺實測，軀幹都是肩寬的 1.40–1.52 倍。
+ */
+fun followSize(p: Pose, aspect: Double): Double? =
+    listOfNotNull(shoulderWidth(p, aspect), torsoRatio(p, 0.5f)?.let { it / TORSO_PER_SHOULDER }).maxOrNull()
+const val TORSO_PER_SHOULDER = 1.46
+
 /** 兩腳踝的平均高度（0 上、1 下）；腳踝看不清楚回傳 null。 */
 fun ankleY(p: Pose, minVis: Float = 0.3f): Double? {
     if (p.size < 29) return null
