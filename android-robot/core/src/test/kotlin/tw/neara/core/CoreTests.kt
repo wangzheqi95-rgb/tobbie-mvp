@@ -323,6 +323,8 @@ fun main(args: Array<String>) {
             check("跟隨遠近：側身時用軀幹換算，不會誤以為很遠", kotlin.math.abs(side - 0.2 / 1.46) < 0.005, "$side")
             val close = followSize(pose(0.2f, 0.8f, 0.40f, 0.45f), 1.0)!! // 很近：軀幹被壓扁，肩寬 0.6
             check("跟隨遠近：很近時用肩寬", kotlin.math.abs(close - 0.6) < 0.005, "$close")
+            val front = followSize(pose(0.445f, 0.555f, 0.40f, 0.58f), 1.0)!! // 正面走遠：肩寬 0.11、軀幹換算 0.123（不到 8 成以外）→ 用肩寬
+            check("跟隨遠近：正面時只看肩寬，走遠馬上反應", kotlin.math.abs(front - 0.11) < 0.005, "$front")
         }
         check("身體大小：靠近時髖部出畫面，改用肩寬", bodySize(List(33) { i -> when (i) { 11 -> Landmark(0.3f, 0.3f, 0.9f); 12 -> Landmark(0.7f, 0.3f, 0.9f); else -> Landmark(0.5f, 0.9f, 0.1f) } }, 1.0)?.let { kotlin.math.abs(it - 0.4 / 0.78) < 0.01 } == true)
         check("閉環：看不到人馬上停", sv.update(null, null, false).still)

@@ -111,7 +111,7 @@ class CareController(
     /** 跟著長輩轉向、靠近（有底盤時）。 */
     private val follower = FollowPlanner()   // 看不到人時「找人」（每次轉一點，最多一圈）
     private val servo = FollowServo()        // 看得到人時「邊轉邊看」
-    private val sizeFilter = MedianWindow(1000) // 身體大小取最近 1 秒中間值
+    private val sizeFilter = MedianWindow(600) // 遠近取最近 0.6 秒中間值（1 秒會慢約半秒）
     private var lastSeenAt = 0L
     @Volatile private var driving = false    // 邊轉邊看正在動
     @Volatile private var searchTurning = false // 找人的轉動正在進行（看到人可以中斷）
@@ -280,8 +280,8 @@ class CareController(
             // 看得到人：邊轉邊看（每 0.3 秒用最新的位置決定這一小段怎麼動）
             lastSeenAt = t
             follower.update(m.hipX, torso, lying, t) // 只用來記「什麼時候還看得到人」，它的動作不執行
-            // 遠近：肩寬和「軀幹 ÷ 1.46」取大的（側身時肩寬變窄靠軀幹、太近時軀幹被壓扁靠肩寬），
-            // 取最近 1 秒中間值，單張畫面忽大忽小不會帶著底盤前後晃；都看不清楚＝不知道遠近，只轉向、不前後動
+            // 遠近：平常看肩寬，側身時改用「軀幹 ÷ 1.46」（見 followSize），
+            // 取最近 0.6 秒中間值，單張畫面忽大忽小不會帶著底盤前後晃；都看不清楚＝不知道遠近，只轉向、不前後動
             val size = person?.let { followSize(it, aspect) }?.let { sizeFilter.add(t, it) }
             lastSizeF = size
             servoStep(servo.update(m.hipX, size, lying, t), t)
