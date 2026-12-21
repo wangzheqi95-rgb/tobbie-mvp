@@ -31,6 +31,7 @@ class Prefs(ctx: Context) {
     var approachMs: Int by int("approachMs", 1000)
     var swapLR: Boolean by bool("swapLR", false)
     var follow: Boolean by bool("follow", true)                // 平常跟著長輩轉向、靠近（S6；Tobbie 只轉向）
+    var followShoulderPermil: Int by int("followShoulderPermil", 125) // 長輩肩寬小於畫面高度幾 ‰ 才往前（125 ≈ 2–3 公尺；停在約 1.3 公尺）
     var followTorsoPct: Int by int("followTorsoPct", 20)       // 長輩身體（軀幹）小於畫面高度幾 % 就往前（20 ≈ 2 公尺）
     var followBackUp: Boolean by bool("followBackUp", true)    // 長輩太近（約 1 公尺內）時慢慢往後退
     var visionLog: Boolean by bool("visionLog", false)         // 辨識紀錄（除錯用）：模型每一幀看到什麼、跟隨怎麼動，存在手機

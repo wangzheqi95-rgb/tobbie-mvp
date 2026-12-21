@@ -270,14 +270,18 @@ class CareController(
         val m = person?.let { measure(it, aspect, 0.3f) }
         val torso = person?.let { torsoRatio(it) }
         val lying = tracker.activity == Activity.LYING
-        if (servo.cfg.far != far || servo.cfg.backEnabled != back)
-            servo.cfg = ServoConfig(far = far, farStop = far + 0.08, back = maxOf(far + 0.15, 0.40), backStop = maxOf(far + 0.15, 0.40) - 0.05, backEnabled = back)
+        // 前進／後退看肩寬（2026-12-21 實測：1 公尺 0.174、1.5 公尺 0.131、2 公尺 0.128、3 公尺 0.121）
+        // 預設：< 0.125 往前、到 0.15 停（約 1.3 公尺）；> 0.21 往後（約 0.8 公尺內）、退到 0.18 停
+        val sf = prefs.followShoulderPermil.coerceIn(80, 250) / 1000.0
+        if (servo.cfg.far != sf || servo.cfg.backEnabled != back)
+            servo.cfg = ServoConfig(far = sf, farStop = sf + 0.025, back = sf + 0.085, backStop = sf + 0.055, backEnabled = back)
         if (m != null) {
             // 看得到人：邊轉邊看（每 0.3 秒用最新的位置決定這一小段怎麼動）
             lastSeenAt = t
             follower.update(m.hipX, torso, lying, t) // 只用來記「什麼時候還看得到人」，它的動作不執行
-            // 大小：肩寬＋軀幹一起看，再取最近 1 秒的中間值，單張畫面忽大忽小不會帶著底盤前後晃
-            val size = person?.let { bodySize(it, aspect) }?.let { sizeFilter.add(t, it) }
+            // 遠近：肩寬（鏡頭在地上往上看，軀幹長度在近距離會被壓扁），取最近 1 秒中間值，單張畫面忽大忽小不會帶著底盤前後晃
+            // 肩膀看不清楚＝不知道遠近，這一段只轉向、不前後動
+            val size = person?.let { shoulderWidth(it, aspect) }?.let { sizeFilter.add(t, it) }
             lastSizeF = size
             servoStep(servo.update(m.hipX, size, lying, t), t)
             return
