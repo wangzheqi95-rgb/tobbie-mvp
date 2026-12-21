@@ -763,7 +763,7 @@ private fun incidentThreadTest() {
     check("紀錄：台灣時間", VisionRow.isoTime(1797258331204L) == "2026-12-14 22:25:31.204", VisionRow.isoTime(1797258331204L))
     check("紀錄：跨年日期", VisionRow.day(1798732800000L) == "2027-01-01", VisionRow.day(1798732800000L))
     check("紀錄：空值留白、布林用 0/1", row.copy(bestPx = null, segOk = null).csv().split(",").let { it[3] == "" && it[11] == "" && it[13] == "1" })
-    check("紀錄：有逗號的文字加引號", row.copy(skipped = "a,b").csv().endsWith("\"a,b\""))
+    check("紀錄：有逗號的文字加引號", row.copy(skipped = "a,b").csv().contains(",\"a,b\","))
     val files = listOf("vision-2026-12-11.csv", "vision-2026-12-12.csv", "vision-2026-12-12-220501-search.jpg", "vision-2026-12-14.csv", "notes.txt")
     check("紀錄：只留 3 天", VisionLogRules.expired(files, "2026-12-14") == listOf("vision-2026-12-11.csv"), VisionLogRules.expired(files, "2026-12-14").toString())
     check("紀錄：跨月也算對", VisionLogRules.expired(listOf("vision-2026-11-29.csv", "vision-2026-11-30.csv"), "2026-12-02") == listOf("vision-2026-11-29.csv"))
