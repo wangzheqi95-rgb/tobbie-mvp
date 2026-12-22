@@ -146,6 +146,13 @@ fun followSize(p: Pose, aspect: Double): Double? {
 const val TORSO_PER_SHOULDER = 1.46
 const val SIDEWAYS_RATIO = 0.8
 
+/**
+ * 這副骨架拍得多完整：33 個關節點裡，看得清楚（可信度 ≥ 0.5）而且不貼在畫面邊緣的有幾個。
+ * 躺著的人太近會被畫面切掉、太遠會看不清楚，分數都會變低；給「確認中換位置再看一次」比較用。
+ */
+fun poseQuality(p: Pose?, edge: Float = 0.02f): Int =
+    p?.count { it.visibility >= 0.5f && it.x in edge..(1 - edge) && it.y in edge..(1 - edge) } ?: 0
+
 /** 兩腳踝的平均高度（0 上、1 下）；腳踝看不清楚回傳 null。 */
 fun ankleY(p: Pose, minVis: Float = 0.3f): Double? {
     if (p.size < 29) return null

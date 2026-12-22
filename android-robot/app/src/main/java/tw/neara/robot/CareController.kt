@@ -17,6 +17,7 @@ import tw.neara.core.RoborockS6
 import tw.neara.core.bodySize
 import tw.neara.core.shoulderWidth
 import tw.neara.core.followSize
+import tw.neara.core.poseQuality
 import tw.neara.core.ankleY
 import tw.neara.core.ActivityTracker
 import tw.neara.core.Answer
@@ -115,6 +116,10 @@ class CareController(
     private var lastSeenAt = 0L
     @Volatile private var driving = false    // 邊轉邊看正在動
     @Volatile private var searchTurning = false // 找人的轉動正在進行（看到人可以中斷）
+    // ---- 確認中拍不全：換位置再看一次（主動感知）
+    private val qualityRing = ArrayDeque<Pair<Long, Int>>() // 最近幾秒每張畫面「拍得多完整」（0＝沒看到人）
+    @Volatile private var activeLooking = false
+    private var activeLookDone = false               // 這次疑似跌倒已經換過位置了
     private var lastDriveAt = 0L
     private val motion = MotionVerifier()     // 遠處的人用「會動」確認是人
     private val lock = TargetLock()           // 只跟某一個人：人臉鎖定＋衣服顏色
@@ -244,6 +249,11 @@ class CareController(
         // 畫面裡有像人的骨架（還沒確認是人）：找人時先停下等確認，不繼續轉
         val candidate = target == null && poses.any { p -> measure(p, aspect, detector.cfg.minVisibility) != null && PersonCheck.plausible(p, aspect, detector.cfg.minVisibility) }
         follow(target, aspect, t, candidate)
+        // 拍得多完整：取最完整的那副骨架
+        qualityRing.addLast(t to (poses.maxOfOrNull { poseQuality(it) } ?: 0))
+        while (qualityRing.isNotEmpty() && t - qualityRing.first().first > 3000) qualityRing.removeFirst()
+        if (state == CareState.MONITOR) activeLookDone = false
+        if (state == CareState.SUSPECT && !activeLookDone && !activeLooking && canMoveChassis() && lookTooPoor(t)) startActiveLook()
         vision?.let { logVision(it, poses, aspect, t, target != null) }
         calibrate(poses, aspect, t)
         // 疑似跌倒後人不見：底座能動就先轉身找（最多 25 秒），找到躺著馬上問；底座不能動（暫停、沒有底座）就照舊 3 秒後用聲音問
@@ -272,6 +282,7 @@ class CareController(
         if (follower.cfg.farTorso != far || follower.cfg.backEnabled != back)
             follower.cfg = FollowConfig(farTorso = far, nearTorso = maxOf(far + 0.1, 0.3), backTorso = maxOf(far + 0.15, 0.40), backEnabled = back)
         // 聊天中底盤不動：輪子的聲音離麥克風太近，會蓋過長輩說話
+        if (activeLooking) return // 正在換位置再看一次：別的動作先停
         // 疑似跌倒確認中：只轉向對準（讓躺著的人整個進畫面、看得清楚），不前後動
         if (state !in setOf(CareState.MONITOR, CareState.COOLDOWN, CareState.SUSPECT)) { follower.pause(t); servo.reset(); driving = false; return } // 邊轉邊看每段只動 0.6 秒，不送就會自己停
         val m = person?.let { measure(it, aspect, 0.3f) }
@@ -439,6 +450,50 @@ class CareController(
                 }
                 verifyBusy = false
             }
+        }
+    }
+
+    private fun canMoveChassis() = prefs.follow && chassis !is NoChassis && !prefs.chassisPaused && !inCall
+
+    /** 最近 1 秒拍得不好：平均看清楚的關節點不到 18 個，或一半以上的畫面沒看到人。 */
+    private fun avgQuality(t: Long, windowMs: Long): Pair<Double, Double>? {
+        val w = qualityRing.filter { t - it.first <= windowMs }
+        if (w.size < 3) return null
+        return w.map { it.second }.average() to w.count { it.second > 0 }.toDouble() / w.size
+    }
+    private fun lookTooPoor(t: Long): Boolean {
+        val (q, present) = avgQuality(t, 1000) ?: return false
+        return q < LOOK_POOR_Q || present < 0.5
+    }
+
+    /**
+     * 確認中拍不全：先後退約 30 公分看看；拍得比較完整就留在那裡；
+     * 沒比較好 → 回原位，人看起來不是很近才往前最多 20 公分試；也沒比較好 → 回原位。（實機 12/22 使用者決定）
+     */
+    private fun startActiveLook() {
+        activeLooking = true; activeLookDone = true
+        servo.reset(); driving = false
+        scope.launch {
+            try {
+                val q0 = avgQuality(now(), 1000)?.first ?: 0.0
+                ui.log("確認中拍不全（看清楚 %.0f 點）：後退一點再看".format(q0))
+                runCatching { chassis.halt() }
+                cameraMoving(BACK_MS); runCatching { chassis.backward(BACK_MS) }
+                delay(LOOK_SETTLE_MS)
+                val q1 = avgQuality(now(), LOOK_SETTLE_MS.toLong() - 300)?.first ?: 0.0
+                if (q1 >= q0 + LOOK_BETTER) { ui.log("後退後看得比較清楚（%.0f → %.0f 點），留在這裡".format(q0, q1)); return@launch }
+                cameraMoving(BACK_RETURN_MS); runCatching { chassis.forward(BACK_RETURN_MS) } // 回原位
+                val near = lastPoses.any { p -> p.count { it.visibility >= 0.5f && (it.y > 0.97f || it.x < 0.03f || it.x > 0.97f) } >= 4 }
+                if (near) { ui.log("後退沒比較清楚（%.0f → %.0f 點）；人很近，不往前".format(q0, q1)); return@launch }
+                delay(LOOK_SETTLE_MS)
+                val qBase = avgQuality(now(), LOOK_SETTLE_MS.toLong() - 300)?.first ?: q0
+                cameraMoving(FWD_MS); runCatching { chassis.forward(FWD_MS) }
+                delay(LOOK_SETTLE_MS)
+                val q2 = avgQuality(now(), LOOK_SETTLE_MS.toLong() - 300)?.first ?: 0.0
+                if (q2 >= qBase + LOOK_BETTER) { ui.log("往前 20 公分看得比較清楚（%.0f → %.0f 點），留在這裡".format(qBase, q2)); return@launch }
+                ui.log("往前也沒比較清楚（%.0f → %.0f 點），回原位".format(qBase, q2))
+                cameraMoving(FWD_BACK_MS); runCatching { chassis.backward(FWD_BACK_MS) }
+            } finally { activeLooking = false }
         }
     }
 
@@ -1426,6 +1481,14 @@ class CareController(
         /** 回答「沒事」後，多久內不再因「消失」詢問。 */
         const val VANISH_MUTE_MS = 10 * 60_000L
         const val VANISH_SEARCH_SEC = 25.0       // 疑似跌倒後人不見：先轉身找幾秒，再用聲音問
+        // 確認中拍不全 → 換位置再看一次
+        const val LOOK_POOR_Q = 18.0             // 平均看清楚的關節點少於 18 個（共 33）算拍不全
+        const val LOOK_BETTER = 3.0              // 多看清楚 3 個點以上才算「比較好」
+        const val LOOK_SETTLE_MS = 1500          // 動完等 1.5 秒再比較
+        const val BACK_MS = 3000                 // 後退約 30 公分（S6 後退每秒 10 公分）
+        const val BACK_RETURN_MS = 2000          // 回原位：前進每秒 15 公分 × 2 秒 ≈ 30 公分
+        const val FWD_MS = 1333                  // 往前最多約 20 公分
+        const val FWD_BACK_MS = 2000             // 往前 20 公分後退回原位（每秒 10 公分）
         const val DRIVE_EVERY_MS = 300L          // 邊轉邊看：每 0.3 秒看一次、送一段（每段持續 0.4 秒）
         const val LOST_GRACE_MS = 700L           // 人一閃不見 0.7 秒內先當作還在
         const val ALARM_BURST_MS = 10_000L        // 警報聲先響 10 秒

@@ -487,6 +487,7 @@ fun main(args: Array<String>) {
         val f2 = feed(d, seq(9000, 10_500, listOf(farLie)))
         check("轉身後人躺在畫面另一邊、又看不到、找回來 → 問", f1 == null && f2 != null, "$f1 $f2")
     }
+    check("拍得完整度：清楚又在畫面內的點才算", poseQuality(List(33) { i -> if (i < 20) Landmark(0.5f, 0.5f, 0.9f) else if (i < 25) Landmark(0.995f, 0.5f, 0.9f) else Landmark(0.5f, 0.5f, 0.2f) }) == 20 && poseQuality(null) == 0)
     // ---- 規則三：沒看到倒下的過程，看到人躺著 5 秒 → 問
     run {
         val d = FallDetector()
