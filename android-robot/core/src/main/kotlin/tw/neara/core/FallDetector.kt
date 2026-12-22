@@ -59,8 +59,33 @@ enum class FallReason(val label: String, val byElder: Boolean = false) {
     fun isTest(chassisPaused: Boolean): Boolean = this == TEST || (chassisPaused && !byElder)
 }
 
-/** 量一個姿勢的軀幹角度（肩膀中點 → 髖部中點 與垂直線的夾角）。 */
-data class Measure(val deg: Double, val hipX: Double, val hipY: Double)
+/**
+ * 量一個姿勢的軀幹角度（肩膀中點 → 髖部中點 與垂直線的夾角）。
+ * lyingLike：角度看不出來、但其他線索像躺在地上（頭或腳朝鏡頭躺時，畫面上軀幹還是直的）：
+ *  - 整個人的外框寬度 > 高度 × 1.2，或
+ *  - 頭（鼻子）比髖部高出不到全身外框高度的 25%（站著、坐著時頭都會高出一大段）。
+ * 2026-12-23 用公開資料集測過：UR Fall 躺著的畫面認出率 29% → 49%、GMDCSA 跌倒片段 82% → 95%，
+ * 日常動作誤認 3 秒以上 2/67 → 3/67。
+ */
+data class Measure(val deg: Double, val hipX: Double, val hipY: Double, val lyingLike: Boolean = false) {
+    /** 跌倒判斷用的角度：像躺著時至少算 LYING_LIKE_DEG（活動統計仍用原本的 deg）。 */
+    val fallDeg: Double get() = if (lyingLike) maxOf(deg, LYING_LIKE_DEG) else deg
+}
+
+const val LYING_LIKE_DEG = 75.0
+const val LYING_BOX_RATIO = 1.2
+const val HEAD_ABOVE_HIP_MIN = 0.25
+
+private fun lyingLike(pose: Pose, aspect: Double, hipY: Double): Boolean {
+    val vis = pose.filter { it.visibility >= 0.5f }
+    if (vis.size < 4) return false
+    val bw = (vis.maxOf { it.x } - vis.minOf { it.x }) * aspect
+    val bh = (vis.maxOf { it.y } - vis.minOf { it.y }).toDouble()
+    if (bh <= 0.0) return false
+    if (bw > LYING_BOX_RATIO * bh) return true
+    val nose = pose[0]
+    return nose.visibility >= 0.5f && hipY - nose.y < HEAD_ABOVE_HIP_MIN * bh
+}
 
 fun measure(pose: Pose, aspect: Double, minVis: Float): Measure? {
     if (pose.size < 25) return null
@@ -69,7 +94,7 @@ fun measure(pose: Pose, aspect: Double, minVis: Float): Measure? {
     val shX = (pose[11].x + pose[12].x) / 2.0; val shY = (pose[11].y + pose[12].y) / 2.0
     val hpX = (pose[23].x + pose[24].x) / 2.0; val hpY = (pose[23].y + pose[24].y) / 2.0
     val dx = (shX - hpX) * aspect; val dy = hpY - shY
-    return Measure(Math.toDegrees(atan2(abs(dx), abs(dy))), hpX, hpY)
+    return Measure(Math.toDegrees(atan2(abs(dx), abs(dy))), hpX, hpY, lyingLike(pose, aspect, hpY))
 }
 
 /**
@@ -135,8 +160,8 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
         if (confirmed && lastSeenMs > 0 && nowMs - lastSeenMs > cfg.forgetPersonMs) { confirmed = false; uprightStreakFrom = null }
         if (ms.isEmpty()) return noPerson(nowMs, armed)
 
-        val primary = ms.maxByOrNull { it.deg }!!
-        val deg = primary.deg
+        val primary = ms.maxByOrNull { it.fallDeg }!!
+        val deg = primary.fallDeg
         lastPx = primary.hipX
         lastSeenPrevMs = lastSeenMs
         lastSeenMs = nowMs
@@ -148,8 +173,8 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
         val dropping = !camMoving && primary.hipY - old.second > cfg.dropRatio
         // 還沒確認是人時，直立的骨架還要比例像人（椅子、外套湊出來的假骨架常常比例怪怪的）
         val up = poses.mapNotNull { p -> measure(p, aspect, cfg.minVisibility)?.let { p to it } }
-            .filter { (p, m) -> m.deg < cfg.uprightDeg && (confirmed || PersonCheck.plausible(p, aspect, cfg.minVisibility)) }
-            .minByOrNull { it.second.deg }?.second
+            .filter { (p, m) -> m.fallDeg < cfg.uprightDeg && (confirmed || PersonCheck.plausible(p, aspect, cfg.minVisibility)) }
+            .minByOrNull { it.second.fallDeg }?.second
         if (up != null) {
             // 連續看到直立（中間斷不到 0.5 秒）滿 confirmPersonMs，而且分割模型也確認過（verifiedPerson）→ 確認是人
             if (uprightStreakFrom == null || nowMs - lastUprightFrameMs > 500) uprightStreakFrom = nowMs

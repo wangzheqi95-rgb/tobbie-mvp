@@ -400,6 +400,19 @@ fun main(args: Array<String>) {
     check("站姿角度 < 35°", measure(STAND, ASPECT, 0.3f)!!.deg < 35)
     check("躺姿角度 > 60°", measure(LIE, ASPECT, 0.3f)!!.deg > 60)
     check("可見度不足 → null", measure(pose(0.2f to 0.3f, 0.2f to 0.6f, 0.1f), ASPECT, 0.3f) == null)
+    // 頭朝鏡頭躺：畫面上軀幹是直的（角度小），但頭比髖部低 → 像躺著
+    val towardCam = pose(0.5f to 0.85f, 0.5f to 0.72f)
+    check("頭朝鏡頭躺：角度小", measure(towardCam, ASPECT, 0.3f)!!.deg < 35)
+    check("頭朝鏡頭躺：算像躺著", measure(towardCam, ASPECT, 0.3f)!!.lyingLike)
+    check("頭朝鏡頭躺：跌倒用角度 > 60°", measure(towardCam, ASPECT, 0.3f)!!.fallDeg > 60)
+    check("站著：不算像躺著", !measure(STAND, ASPECT, 0.3f)!!.lyingLike)
+    run {
+        val d = FallDetector(); var t = 0L
+        repeat(30) { d.update(listOf(STAND), t, ASPECT, true); t += 100 }
+        var fall: Observation.Fall? = null
+        repeat(60) { val o = d.update(listOf(towardCam), t, ASPECT, true); if (o is Observation.Fall && fall == null) fall = o; t += 100 }
+        check("頭朝鏡頭倒下：判定跌倒", fall != null)
+    }
 
     // ---- 規則一：快速倒下並躺 3 秒 → 跌倒
     run {

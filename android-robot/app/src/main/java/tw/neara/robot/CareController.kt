@@ -425,7 +425,7 @@ class CareController(
         if (detector.confirmed) { verifier.reset(); motion.reset(); motionLogged = false; return }
         val cand = poses.filter { p ->
             val m = measure(p, aspect, detector.cfg.minVisibility)
-            m != null && m.deg < detector.cfg.uprightDeg && PersonCheck.plausible(p, aspect, detector.cfg.minVisibility)
+            m != null && m.fallDeg < detector.cfg.uprightDeg && PersonCheck.plausible(p, aspect, detector.cfg.minVisibility)
         }.maxByOrNull { torsoRatio(it) ?: 0.0 }
         // 遠處的人：分割模型看不清楚，改看 10 秒內有沒有自然的動作（機器人自己在動時不算）
         if (cand != null) motion.add(cand, t, driving || moving)
