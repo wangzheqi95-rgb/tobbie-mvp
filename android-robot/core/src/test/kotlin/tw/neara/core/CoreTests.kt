@@ -454,6 +454,38 @@ fun main(args: Array<String>) {
         val lie = feed(d, seq(8000, 10_000, listOf(STAND)) + seq(10_000, 16_000, listOf(LIE)))
         check("剛回答沒事，看到躺平還是會問", lie?.reason == FallReason.LYING, "$lie")
     }
+    // ---- 規則二新版：疑似跌倒後人不見（機器人轉身找也不會忘），找到人躺著 → 很快就問
+    run {
+        val d = FallDetector(DetectorConfig(vanishSec = 25.0))
+        val falling = (0 until 5).map { i -> pose(0.25f to (0.30f + i * 0.08f), 0.25f to (0.60f + i * 0.06f)) }
+        feed(d, seq(0, 2500, listOf(STAND)) + falling.mapIndexed { i, p -> (2500L + i * 100) to listOf(p) })
+        d.cameraMoving(20_000) // 轉身找人
+        val f1 = feed(d, seq(3000, 14_000, emptyList())) // 找了 11 秒（超過 10 秒「忘記是人」）
+        val f2 = feed(d, seq(14_000, 15_500, listOf(LIE)))
+        check("疑似跌倒、轉身找 11 秒、找到躺著 → 1 秒就問", f1 == null && f2?.reason == FallReason.LYING, "$f1 $f2")
+    }
+    run {
+        val d = FallDetector(DetectorConfig(vanishSec = 25.0))
+        val falling = (0 until 5).map { i -> pose(0.25f to (0.30f + i * 0.08f), 0.25f to (0.60f + i * 0.06f)) }
+        feed(d, seq(0, 2500, listOf(STAND)) + falling.mapIndexed { i, p -> (2500L + i * 100) to listOf(p) } + seq(3000, 6000, emptyList()))
+        val f = feed(d, seq(6000, 9000, listOf(STAND)) + seq(9000, 40_000, emptyList()))
+        check("疑似跌倒後找到人站著 → 算了，之後走開也不問", f == null, "$f")
+    }
+    run {
+        val d = FallDetector(DetectorConfig(vanishSec = 25.0))
+        val falling = (0 until 5).map { i -> pose(0.25f to (0.30f + i * 0.08f), 0.25f to (0.60f + i * 0.06f)) }
+        val f = feed(d, seq(0, 2500, listOf(STAND)) + falling.mapIndexed { i, p -> (2500L + i * 100) to listOf(p) } + seq(3000, 29_000, emptyList()))
+        check("疑似跌倒後 25 秒都找不到 → 用聲音問（VANISH）", f?.reason == FallReason.VANISH, "$f")
+    }
+    // ---- 規則三：沒看到倒下的過程，看到人躺著 5 秒 → 問
+    run {
+        val d = FallDetector()
+        val f = feed(d, seq(0, 2500, listOf(STAND)) + seq(2500, 12_000, emptyList()) + seq(12_000, 17_200, listOf(LIE)))
+        check("確認過的人，之後看到他躺著 5 秒 → 問（LYING_FOUND）", f?.reason == FallReason.LYING_FOUND, "$f")
+        val d2 = FallDetector(); d2.lyingFoundMutedUntil = 60_000
+        val f2 = feed(d2, seq(0, 2500, listOf(STAND)) + seq(2500, 12_000, emptyList()) + seq(12_000, 20_000, listOf(LIE)))
+        check("剛回答沒事：躺沙發不再一直問", f2 == null, "$f2")
+    }
     // ---- 站著走出畫面 → 不算
     run {
         val d = FallDetector()

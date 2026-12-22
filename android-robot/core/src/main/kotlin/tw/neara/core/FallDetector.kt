@@ -19,8 +19,11 @@ data class DetectorConfig(
     val confirmPersonMs: Long = 2000,  // 要先看到這個人站著或坐著穩定 2 秒，才開始判斷跌倒（東西不會「站起來」）
     val forgetPersonMs: Long = 10_000, // 畫面中 10 秒都沒有人 → 要重新確認
     val samePlace: Double = 0.35,      // 倒下或消失的位置要在最後站著的位置附近（畫面寬度 35% 內），避免人走掉後把旁邊的東西當成倒下
-    val vanishSec: Double = 3.0,       // 往下掉後消失超過幾秒 → 主動詢問
+    val vanishSec: Double = 3.0,       // 疑似跌倒後人不見：等（找）幾秒還找不到 → 用聲音問（底座會動時由 App 調長，先轉身找）
     val dropRatio: Double = 0.08,      // 1 秒內髖部下降超過畫面 8% → 算往下掉
+    val lyingAskSec: Double = 5.0,     // 看到人躺著（沒看到倒下的過程）超過幾秒 → 問
+    val pendingLyingSec: Double = 1.0, // 剛疑似跌倒又不見，之後找到人躺著 → 幾秒就問（去掉一兩張誤判）
+    val rememberPersonMs: Long = 60_000, // 確認過是人後 60 秒內，找到躺著的骨架算同一個人（跌倒後常常要找一陣子）
 )
 
 /** 偵測器每一幀的觀察結果。 */
@@ -39,6 +42,7 @@ sealed class Observation {
 
 enum class FallReason(val label: String, val byElder: Boolean = false) {
     LYING("偵測到疑似跌倒"),
+    LYING_FOUND("看到長者躺著超過幾秒"),
     VANISH("長者往下掉後消失在畫面中"),
     CHAT("聊天中提到緊急狀況", byElder = true),
     RADAR("毫米波雷達偵測到跌倒"),
@@ -71,7 +75,10 @@ fun measure(pose: Pose, aspect: Double, minVis: Float): Measure? {
 /**
  * 跌倒偵測（規則式，對應提案 4.3-A）：
  *  規則一（躺平）：快速從直立變躺平，且躺著超過 confirmSec → 跌倒。
- *  規則二（消失）：往下掉或身體傾斜時從畫面消失，超過 vanishSec → 跌倒（處理被家具遮住）。
+ *  規則二（疑似跌倒後不見）：看到往下掉或躺平後人不見（被擋住、掉出畫面）→ 記住「疑似跌倒」，
+ *    機器人自己轉動也不會忘；之後找到人躺著 pendingLyingSec 就問、找到人站著就算了、vanishSec 內都找不到 → 用聲音問。
+ *  規則三（看到人躺著）：就算沒看到倒下的過程，看到人躺著超過 lyingAskSec 就問（躺太久本身就危險）。
+ *  單純走出畫面（沒往下掉、沒躺）不問。
  *  同時看最多兩個人（鏡子倒影也算），取最平躺的那一個判斷。
  * 純邏輯、不碰相機，方便單元測試；時間一律用毫秒，由呼叫端傳入。
  */
@@ -83,10 +90,16 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
     private var lyingSince: Long? = null
     private var fastFall = false
     private var lastSeenMs = 0L
-    private var vanishRisk = false
+    /** 疑似跌倒（看到往下掉或躺平）的時間；0＝沒有。機器人轉動不會清掉，看到人站好才清。 */
+    private var pendingSince = 0L
+    private var pendingSeenAgain = false
+    private var lastConfirmedMs = 0L
+    private var lastSeenPrevMs = 0L
     private var motionUntil = 0L
     /** 長輩剛回答「沒事」：這段時間內「消失」不再觸發詢問（躺平、緊急詞照常）。 */
     var vanishMutedUntil = 0L
+    /** 長輩剛回答「沒事」：這段時間內「看到人躺著」不再問（例如躺沙發）；快速倒下、疑似跌倒後找到躺著照常問。 */
+    var lyingFoundMutedUntil = 0L
 
     /**
      * 機器人自己在動（轉向、前進、後退）時呼叫，until＝動作結束再加 2 秒。
@@ -94,7 +107,7 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
      * 之前記的髖部軌跡清掉，避免動完後拿晃動時的位置比較。
      */
     fun cameraMoving(until: Long) {
-        motionUntil = maxOf(motionUntil, until); vanishRisk = false; hipTrail.clear()
+        motionUntil = maxOf(motionUntil, until); hipTrail.clear()
     }
     private val hipTrail = ArrayDeque<Pair<Long, Double>>()
     private var uprightStreakFrom: Long? = null
@@ -107,8 +120,8 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
 
     fun reset() {
         lastUprightMs = 0; lyingSince = null; fastFall = false
-        lastSeenMs = 0; vanishRisk = false; hipTrail.clear()
-        uprightStreakFrom = null; lastUprightFrameMs = 0; confirmed = false
+        lastSeenMs = 0; pendingSince = 0; pendingSeenAgain = false; hipTrail.clear()
+        uprightStreakFrom = null; lastUprightFrameMs = 0; confirmed = false; lastConfirmedMs = 0
     }
 
     private fun near(px: Double) = abs(px - lastUprightPx) <= cfg.samePlace
@@ -124,6 +137,7 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
         val primary = ms.maxByOrNull { it.deg }!!
         val deg = primary.deg
         lastPx = primary.hipX
+        lastSeenPrevMs = lastSeenMs
         lastSeenMs = nowMs
         hipTrail.addLast(nowMs to primary.hipY)
         while (hipTrail.isNotEmpty() && nowMs - hipTrail.first().first > 1500) hipTrail.removeFirst()
@@ -144,41 +158,53 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
                 lastUprightMs = nowMs
                 lastWellMs = nowMs
                 lastUprightPx = up.hipX
+                // 疑似跌倒後看到人直立（站著或坐著）超過 1.5 秒：沒事，清掉
+                if (deg < cfg.uprightDeg && pendingSince > 0 && nowMs - pendingSince > 1500 && nowMs - uprightStreakFrom!! > 1000) { pendingSince = 0; pendingSeenAgain = false }
             }
             if (deg < cfg.uprightDeg) { lyingSince = null; fastFall = false }
         }
-        vanishRisk = !camMoving && confirmed && (dropping || deg > 45) && near(primary.hipX)
+        if (confirmed) lastConfirmedMs = nowMs
+        // 疑似跌倒：確認過的人往下掉、或躺平（機器人自己在動時畫面會晃，往下掉不算）
+        if (pendingSince > 0 && nowMs - lastSeenPrevMs > 500) pendingSeenAgain = true // 疑似跌倒、不見之後又看到人
+        if (confirmed && near(primary.hipX) && ((dropping && !camMoving) || deg > cfg.lyingDeg) && pendingSince == 0L) pendingSince = nowMs
 
-        if (!confirmed) {
+        // 躺著的骨架算不算人：確認過，或剛確認過不久（跌倒後常常要找一陣子才找到）
+        val trusted = confirmed || (lastConfirmedMs > 0 && nowMs - lastConfirmedMs <= cfg.rememberPersonMs)
+        if (!trusted) {
             lyingSince = null; fastFall = false
             return if (deg < cfg.uprightDeg) Observation.Upright(deg, ms.size) else Observation.Unconfirmed(deg)
         }
 
+        if (lyingSince != null && nowMs - lastSeenPrevMs > 1500) { lyingSince = null; fastFall = false } // 中間不見太久：重新計時
         if (deg > cfg.lyingDeg) {
             if (lyingSince == null) {
                 lyingSince = nowMs
                 fastFall = lastUprightMs > 0 && (nowMs - lastUprightMs) <= cfg.fastFallSec * 1000 && near(primary.hipX)
             }
-            if (cfg.requireFastFall && !fastFall) {
-                return Observation.LyingSlow(deg, if (lastUprightMs > 0) (nowMs - lastUprightMs) / 1000.0 else null)
-            }
             val held = (nowMs - lyingSince!!) / 1000.0
-            if (armed && held >= cfg.confirmSec) {
-                lyingSince = null; fastFall = false
-                return Observation.Fall(primary.hipX, FallReason.LYING)
+            // 剛疑似跌倒、人不見、找回來時躺著 → 很快就問；快速倒下 → confirmSec；其他（沒看到倒下過程）→ lyingAskSec
+            val (need, reason) = when {
+                pendingSince > 0 && pendingSeenAgain -> cfg.pendingLyingSec to FallReason.LYING
+                fastFall -> cfg.confirmSec to FallReason.LYING
+                nowMs < lyingFoundMutedUntil -> return Observation.LyingSlow(deg, if (lastUprightMs > 0) (nowMs - lastUprightMs) / 1000.0 else null)
+                else -> cfg.lyingAskSec to FallReason.LYING_FOUND
             }
-            return Observation.Suspect(held, cfg.confirmSec)
+            if (armed && held >= need) {
+                lyingSince = null; fastFall = false; pendingSince = 0; pendingSeenAgain = false
+                return Observation.Fall(primary.hipX, reason)
+            }
+            return Observation.Suspect(held, need)
         }
         if (deg >= cfg.uprightDeg) lyingSince = null
         return if (deg < cfg.uprightDeg) Observation.Upright(deg, ms.size) else Observation.Leaning(deg, ms.size)
     }
 
     private fun noPerson(nowMs: Long, armed: Boolean): Observation {
-        if (nowMs < motionUntil || nowMs < vanishMutedUntil) vanishRisk = false // 機器人在動時、或剛回答沒事，人離開畫面不算消失
-        if (lastSeenMs > 0 && vanishRisk) {
+        if (nowMs < vanishMutedUntil) pendingSince = 0 // 剛回答沒事：看不到人不再問（看到躺著照常）
+        if (pendingSince > 0 && lastSeenMs > 0) {
             val gone = (nowMs - lastSeenMs) / 1000.0
             if (armed && gone >= cfg.vanishSec) {
-                lastSeenMs = 0; vanishRisk = false; confirmed = false; uprightStreakFrom = null
+                lastSeenMs = 0; pendingSince = 0; confirmed = false; uprightStreakFrom = null
                 return Observation.Fall(lastPx, FallReason.VANISH)
             }
             return Observation.VanishWaiting(gone, cfg.vanishSec)

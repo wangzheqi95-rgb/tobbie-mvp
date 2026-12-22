@@ -246,12 +246,16 @@ class CareController(
         follow(target, aspect, t, candidate)
         vision?.let { logVision(it, poses, aspect, t, target != null) }
         calibrate(poses, aspect, t)
+        // 疑似跌倒後人不見：底座能動就先轉身找（最多 25 秒），找到躺著馬上問；底座不能動（暫停、沒有底座）就照舊 3 秒後用聲音問
+        val canSearch = prefs.follow && chassis !is NoChassis && !prefs.chassisPaused
+        val vanishWant = if (canSearch) VANISH_SEARCH_SEC else 3.0
+        if (detector.cfg.vanishSec != vanishWant) detector.cfg = detector.cfg.copy(vanishSec = vanishWant)
         if (waitUpright && t > waitUprightUntil) waitUpright = false
         val armed = state in setOf(CareState.MONITOR, CareState.SUSPECT, CareState.CHAT) && t > cooldownUntil && !waitUpright
         when (val o = detector.update(poses, t, aspect, armed)) {
             is Observation.Fall -> fall(o.px, o.reason)
             is Observation.Suspect -> { if (state == CareState.MONITOR) setState(CareState.SUSPECT); ui.info("疑似跌倒，確認中 %.1f / %.0f 秒".format(o.held, o.need)) }
-            is Observation.VanishWaiting -> ui.info("人往下掉後消失，等待中 %.1f / %.0f 秒".format(o.gone, o.need))
+            is Observation.VanishWaiting -> ui.info("疑似跌倒後看不到人，找人中 %.1f / %.0f 秒".format(o.gone, o.need))
             is Observation.LyingSlow -> ui.info("躺平，但不是快速倒下")
             is Observation.Leaning -> { backToMonitor(); ui.info("傾斜中（軀幹 %.0f°）".format(o.deg)) }
             is Observation.Upright -> { if (t > cooldownUntil) waitUpright = false; backToMonitor(); ui.info("${tracker.activity.label}（軀幹 %.0f°，%d 人）".format(o.deg, o.persons) + if (detector.confirmed) "" else "・確認是不是人中") }
@@ -563,6 +567,7 @@ class CareController(
             ui.log("長者表示沒事，已取消")
             cooldown()
             detector.vanishMutedUntil = now() + VANISH_MUTE_MS // 10 分鐘內不再因「看不到人」而問
+            if (reason == FallReason.LYING_FOUND) detector.lyingFoundMutedUntil = now() + VANISH_MUTE_MS // 躺沙發：10 分鐘內不再因「看到躺著」而問
             return
         }
 
@@ -1418,6 +1423,7 @@ class CareController(
     companion object {
         /** 回答「沒事」後，多久內不再因「消失」詢問。 */
         const val VANISH_MUTE_MS = 10 * 60_000L
+        const val VANISH_SEARCH_SEC = 25.0       // 疑似跌倒後人不見：先轉身找幾秒，再用聲音問
         const val DRIVE_EVERY_MS = 300L          // 邊轉邊看：每 0.3 秒看一次、送一段（每段持續 0.4 秒）
         const val LOST_GRACE_MS = 700L           // 人一閃不見 0.7 秒內先當作還在
         const val ALARM_BURST_MS = 10_000L        // 警報聲先響 10 秒
