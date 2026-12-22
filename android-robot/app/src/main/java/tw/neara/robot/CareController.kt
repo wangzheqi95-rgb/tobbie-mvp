@@ -255,11 +255,11 @@ class CareController(
         when (val o = detector.update(poses, t, aspect, armed)) {
             is Observation.Fall -> fall(o.px, o.reason)
             is Observation.Suspect -> { if (state == CareState.MONITOR) setState(CareState.SUSPECT); ui.info("疑似跌倒，確認中 %.1f / %.0f 秒".format(o.held, o.need)) }
-            is Observation.VanishWaiting -> ui.info("疑似跌倒後看不到人，找人中 %.1f / %.0f 秒".format(o.gone, o.need))
+            is Observation.VanishWaiting -> { backToMonitor(); ui.info("疑似跌倒後看不到人，找人中 %.1f / %.0f 秒".format(o.gone, o.need)) } // 回到監測才會轉身找人
             is Observation.LyingSlow -> ui.info("躺平，但不是快速倒下")
             is Observation.Leaning -> { backToMonitor(); ui.info("傾斜中（軀幹 %.0f°）".format(o.deg)) }
             is Observation.Upright -> { if (t > cooldownUntil) waitUpright = false; backToMonitor(); ui.info("${tracker.activity.label}（軀幹 %.0f°，%d 人）".format(o.deg, o.persons) + if (detector.confirmed) "" else "・確認是不是人中") }
-            Observation.NoPerson -> if (state == CareState.MONITOR) ui.info("畫面中沒有偵測到人")
+            Observation.NoPerson -> { backToMonitor(); if (state == CareState.MONITOR) ui.info("畫面中沒有偵測到人") } // 疑似跌倒中人不見了：別卡在「確認中」，回去找人
             is Observation.Unconfirmed -> { backToMonitor(); ui.info("看到像人的形狀，還沒確認是人（要先看到站著或坐著 2 秒），不判斷跌倒") }
         }
     }
@@ -272,7 +272,8 @@ class CareController(
         if (follower.cfg.farTorso != far || follower.cfg.backEnabled != back)
             follower.cfg = FollowConfig(farTorso = far, nearTorso = maxOf(far + 0.1, 0.3), backTorso = maxOf(far + 0.15, 0.40), backEnabled = back)
         // 聊天中底盤不動：輪子的聲音離麥克風太近，會蓋過長輩說話
-        if (state !in setOf(CareState.MONITOR, CareState.COOLDOWN)) { follower.pause(t); servo.reset(); driving = false; return } // 邊轉邊看每段只動 0.6 秒，不送就會自己停
+        // 疑似跌倒確認中：只轉向對準（讓躺著的人整個進畫面、看得清楚），不前後動
+        if (state !in setOf(CareState.MONITOR, CareState.COOLDOWN, CareState.SUSPECT)) { follower.pause(t); servo.reset(); driving = false; return } // 邊轉邊看每段只動 0.6 秒，不送就會自己停
         val m = person?.let { measure(it, aspect, 0.3f) }
         val torso = person?.let { torsoRatio(it) }
         val lying = tracker.activity == Activity.LYING
@@ -289,7 +290,8 @@ class CareController(
             // 取最近 0.6 秒中間值，單張畫面忽大忽小不會帶著底盤前後晃；都看不清楚＝不知道遠近，只轉向、不前後動
             val size = person?.let { followSize(it, aspect) }?.let { sizeFilter.add(t, it) }
             lastSizeF = size
-            servoStep(servo.update(m.hipX, size, lying, t), t)
+            val d = servo.update(m.hipX, size, lying, t)
+            servoStep(if (state == CareState.SUSPECT) d.copy(velocity = 0.0) else d, t)
             return
         }
         // 人一閃而過沒抓到：0.7 秒內先當作還在，不送「停」（正在送的那一小段 0.4 秒後自己會停）

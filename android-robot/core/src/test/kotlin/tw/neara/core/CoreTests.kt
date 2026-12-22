@@ -477,6 +477,16 @@ fun main(args: Array<String>) {
         val f = feed(d, seq(0, 2500, listOf(STAND)) + falling.mapIndexed { i, p -> (2500L + i * 100) to listOf(p) } + seq(3000, 29_000, emptyList()))
         check("疑似跌倒後 25 秒都找不到 → 用聲音問（VANISH）", f?.reason == FallReason.VANISH, "$f")
     }
+    run {
+        // 實機 12/22 09:57：機器人轉身後，人躺在畫面另一邊（畫面座標離最後站的位置很遠）→ 還是要記成疑似跌倒
+        val d = FallDetector(DetectorConfig(vanishSec = 25.0))
+        feed(d, seq(0, 2500, listOf(STAND)))
+        d.cameraMoving(4000)
+        val farLie = pose(0.95f to 0.55f, 0.75f to 0.60f)
+        val f1 = feed(d, seq(4500, 5000, listOf(farLie)) + seq(5000, 9000, emptyList()))
+        val f2 = feed(d, seq(9000, 10_500, listOf(farLie)))
+        check("轉身後人躺在畫面另一邊、又看不到、找回來 → 問", f1 == null && f2 != null, "$f1 $f2")
+    }
     // ---- 規則三：沒看到倒下的過程，看到人躺著 5 秒 → 問
     run {
         val d = FallDetector()

@@ -124,7 +124,8 @@ class FallDetector(var cfg: DetectorConfig = DetectorConfig()) {
         uprightStreakFrom = null; lastUprightFrameMs = 0; confirmed = false; lastConfirmedMs = 0
     }
 
-    private fun near(px: Double) = abs(px - lastUprightPx) <= cfg.samePlace
+    /** 跟最後站著的位置差不多（畫面座標）。機器人在那之後轉動過，畫面座標就不能比了 → 一律算附近。 */
+    private fun near(px: Double) = motionUntil > lastUprightMs || abs(px - lastUprightPx) <= cfg.samePlace
 
     /**
      * @param armed false 時只更新內部狀態（例如正在詢問或冷卻中），不會回報 Fall。
