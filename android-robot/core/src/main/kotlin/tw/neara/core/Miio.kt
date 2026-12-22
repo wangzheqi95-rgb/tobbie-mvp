@@ -181,9 +181,10 @@ class RoborockS6(
 
     private var seq = 0
     /** 有人要它馬上停（例如要開口問問題、找人時看到人）：正在連續送的動作在下一段就結束。 */
-    @Volatile private var abort = false
+    /** 每次要求中斷就加 1；正在跑的動作開始時記下當時的號碼，號碼變了就停（不會被別人「清掉」中斷）。 */
+    @Volatile private var abortGen = 0L
     /** 不用等鎖：先舉旗，正在跑的 remoteMove 下一段就停。之後呼叫 stopRc（要拿鎖）真正停下。 */
-    fun requestAbort() { abort = true }
+    fun requestAbort() { abortGen++ }
     /** 遙控模式開著嗎。S6 每次進入、離開遙控都會用語音報一次，所以跟著人走時不要每個動作都進出一次。 */
     private var rcOpen = false
     private var lastRcAt = 0L
@@ -208,9 +209,10 @@ class RoborockS6(
         val total = durationMs.coerceIn(100, MAX_DURATION_MS)
         val omega = Math.round(Math.toRadians(rotationDegPerSec.coerceIn(-180.0, 180.0)) * 10) / 10.0
         fun move(ms: Int) { seq += 1; send("app_rc_move", """[{"omega":$omega,"velocity":$v,"duration":$ms,"seqnum":$seq}]""") }
+        val gen = abortGen
         if (!rcOpen) startRc()
         var done = 0
-        while (done < total && !abort) {
+        while (done < total && gen == abortGen) {
             val hold = minOf(STREAM_HOLD_MS, total - done)
             try {
                 move(hold)
@@ -266,7 +268,7 @@ class RoborockS6(
         try {
             if (rcOpen) { seq += 1; runCatching { send("app_rc_move", """[{"omega":0.0,"velocity":0.0,"duration":100,"seqnum":$seq}]""") } }
             endRc()
-        } finally { abort = false }
+        } finally { }
     }
 
     @Synchronized

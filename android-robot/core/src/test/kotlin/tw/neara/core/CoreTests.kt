@@ -710,6 +710,11 @@ private fun s6SessionTests() {
     check("中斷：3 秒的動作送 2 段就停", ap.size == 2, "${ap.size}")
     ab.stopRc()
     check("中斷：停＝送 0 速度再離開遙控，之後可以再動", ap.size == 3 && ap.last().contains("\"velocity\":0.0") && run { ab.remoteMove(0.0, 0.1, 400); ap.size == 4 }, "${ap.size}")
+    // 中斷不會被「停」清掉：別的執行緒要它停（requestAbort＋stopRc）時，還在跑的動作也要停下
+    val ap2 = mutableListOf<String>(); lateinit var ab2: RoborockS6
+    ab2 = RoborockS6({ m, p -> if (m == "app_rc_move") ap2 += p; "{}" }, { 0L }, { ms -> if (ms == 400L && ap2.size == 2) { ab2.requestAbort(); ab2.stopRc() } })
+    ab2.remoteMove(0.0, 0.15, 3000)
+    check("中斷：一邊跑一邊被停（停會送 0 速度），跑的那個也停下", ap2.count { !it.contains("\"velocity\":0.0") } == 2, "${ap2.size}")
     // 邊轉邊看：每段只送一個指令就回來（不等），停＝很短的 0 速度
     val dp = mutableListOf<String>(); var dslept = 0L
     val ds = RoborockS6({ m, p -> if (m == "app_rc_move") dp += p; "{}" }, { 0L }, { dslept += it })

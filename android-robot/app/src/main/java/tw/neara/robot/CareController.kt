@@ -166,7 +166,8 @@ class CareController(
         val before = state
         state = s; ui.state(s)
         // 要開口問問題、聽長輩說話：馬上中斷正在做的動作，S6 停下並離開遙控（S6 會在開口前報一次「遙控結束」），問完才恢復跟隨
-        if (s in setOf(CareState.CHAT, CareState.CONFIRM) && before != s && chassis !is NoChassis) {
+        // 警報（響警報、陪長輩說話）也一樣：底座停下、離開遙控，安靜才聽得到彼此
+        if (s in setOf(CareState.CHAT, CareState.CONFIRM, CareState.ALERT) && before != s && chassis !is NoChassis) {
             servo.reset(); driving = false; searchTurning = false
             scope.launch { runCatching { chassis.halt() } }
         }
