@@ -165,6 +165,8 @@ class WakeListener(
             var secRaw = 0.0; var secOut = 0.0; var secGain = 0.0; var nChunks = 0
             // 記「有人在說話、但沒聽到喚醒詞」：只看音量（比背景大 12 dB 以上連續 0.5 秒），不錄音、不記內容
             var floor = -60.0; var loudFrom = 0L; var loudMax = -90.0; var lastHitAt = 0L; var lastMissLog = 0L
+            // 最近 1.5 秒的音量（緊急詞關卡用：真的有人開口，音量會比背景大）
+            val recent = ArrayDeque<Pair<Long, Double>>()
             try {
                 rec.startRecording()
                 while (!Thread.currentThread().isInterrupted && !paused && !closed) {
@@ -173,6 +175,7 @@ class WakeListener(
                     val on = agcOn()
                     val st = agc.process(buf, n, on)
                     levelDb = st.rawDb
+                    run { val tt = System.currentTimeMillis(); recent.addLast(tt to st.rawDb); while (recent.isNotEmpty() && tt - recent.first().first > EMERG_WINDOW_MS) recent.removeFirst() }
                     secRaw += st.rawDb; secOut += st.outDb; secGain += st.gain; nChunks++
                     for (i in 0 until n) f[i] = buf[i] / 32768f
                     stream.acceptWaveform(if (n == f.size) f else f.copyOf(n), rate)
@@ -186,7 +189,14 @@ class WakeListener(
                         while (ekws.isReady(estream)) {
                             ekws.decode(estream)
                             val hit = ekws.getResult(estream).keyword
-                            if (hit.isNotBlank()) { ekws.reset(estream); lastHitAt = System.currentTimeMillis(); handle(hit) }
+                            if (hit.isNotBlank()) {
+                                ekws.reset(estream)
+                                // 音量關卡：安靜房間把底噪放大後，模型會把雜訊誤認成「救命」（實機 12/22 10:18、10:23）
+                                val peak = recent.maxOfOrNull { it.second } ?: -90.0
+                                if (peak < floor + EMERG_ABOVE_FLOOR_DB) {
+                                    trace?.invoke("離線語音偵測到「$hit」，但沒有人說話的音量（最大 %.0f dB、背景 %.0f dB），當成雜訊略過".format(peak, floor))
+                                } else { lastHitAt = System.currentTimeMillis(); handle(hit) }
+                            }
                         }
                     }
                     // 背景音量慢慢跟著走；有人說話一段結束後 1.5 秒內沒偵測到喚醒詞就記一筆
@@ -345,3 +355,7 @@ class WakeListener(
         if (label in WakeWords.EMERGENCY.keys) ui { onEmergency(label) } else ui { if (!paused) onWake() }
     }
 }
+
+/** 緊急詞音量關卡：聽到緊急詞前 1.5 秒內，要有比背景大 10 dB 以上的聲音才算（真的有人開口）。 */
+private const val EMERG_WINDOW_MS = 1500L
+private const val EMERG_ABOVE_FLOOR_DB = 10.0
