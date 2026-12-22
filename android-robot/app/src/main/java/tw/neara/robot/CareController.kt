@@ -480,16 +480,16 @@ class CareController(
                 runCatching { chassis.halt() }
                 cameraMoving(BACK_MS); runCatching { chassis.backward(BACK_MS) }
                 delay(LOOK_SETTLE_MS)
-                val q1 = avgQuality(now(), LOOK_SETTLE_MS.toLong() - 300)?.first ?: 0.0
+                val q1 = avgQuality(now(), LOOK_SETTLE_MS - 300)?.first ?: 0.0
                 if (q1 >= q0 + LOOK_BETTER) { ui.log("後退後看得比較清楚（%.0f → %.0f 點），留在這裡".format(q0, q1)); return@launch }
                 cameraMoving(BACK_RETURN_MS); runCatching { chassis.forward(BACK_RETURN_MS) } // 回原位
                 val near = lastPoses.any { p -> p.count { it.visibility >= 0.5f && (it.y > 0.97f || it.x < 0.03f || it.x > 0.97f) } >= 4 }
                 if (near) { ui.log("後退沒比較清楚（%.0f → %.0f 點）；人很近，不往前".format(q0, q1)); return@launch }
                 delay(LOOK_SETTLE_MS)
-                val qBase = avgQuality(now(), LOOK_SETTLE_MS.toLong() - 300)?.first ?: q0
+                val qBase = avgQuality(now(), LOOK_SETTLE_MS - 300)?.first ?: q0
                 cameraMoving(FWD_MS); runCatching { chassis.forward(FWD_MS) }
                 delay(LOOK_SETTLE_MS)
-                val q2 = avgQuality(now(), LOOK_SETTLE_MS.toLong() - 300)?.first ?: 0.0
+                val q2 = avgQuality(now(), LOOK_SETTLE_MS - 300)?.first ?: 0.0
                 if (q2 >= qBase + LOOK_BETTER) { ui.log("往前 20 公分看得比較清楚（%.0f → %.0f 點），留在這裡".format(qBase, q2)); return@launch }
                 ui.log("往前也沒比較清楚（%.0f → %.0f 點），回原位".format(qBase, q2))
                 cameraMoving(FWD_BACK_MS); runCatching { chassis.backward(FWD_BACK_MS) }
@@ -1484,7 +1484,7 @@ class CareController(
         // 確認中拍不全 → 換位置再看一次
         const val LOOK_POOR_Q = 18.0             // 平均看清楚的關節點少於 18 個（共 33）算拍不全
         const val LOOK_BETTER = 3.0              // 多看清楚 3 個點以上才算「比較好」
-        const val LOOK_SETTLE_MS = 1500          // 動完等 1.5 秒再比較
+        const val LOOK_SETTLE_MS = 1500L         // 動完等 1.5 秒再比較
         const val BACK_MS = 3000                 // 後退約 30 公分（S6 後退每秒 10 公分）
         const val BACK_RETURN_MS = 2000          // 回原位：前進每秒 15 公分 × 2 秒 ≈ 30 公分
         const val FWD_MS = 1333                  // 往前最多約 20 公分
