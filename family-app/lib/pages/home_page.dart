@@ -131,6 +131,12 @@ class ElderCard extends StatelessWidget {
                       ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => VideoCallPage(deviceId: id, elderName: name)))
                       : () => toast(context, '機器人離線，無法視訊'),
                   child: const Text('視訊通話'))),
+                const SizedBox(width: 8),
+                Expanded(child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48), foregroundColor: Colors.red.shade700,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
+                  onPressed: () => _demoFall(context, id, name, online),
+                  child: const Text('模擬跌倒'))),
               ]),
             ]),
           ),
@@ -158,6 +164,26 @@ class _Stat extends StatelessWidget {
       ]));
 }
 
+/// 展示用：叫機器人走一次跌倒流程（照常推播、傳 LINE；機器人不打電話、不通報 119；事件報告標「展示」）。
+Future<void> _demoFall(BuildContext context, String deviceId, String name, bool online) async {
+  final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(
+    title: const Text('模擬跌倒（展示）'),
+    content: Text('${online ? '' : '機器人目前顯示離線，指令可能送不到。\n\n'}機器人會馬上詢問$name，沒回應就進入警報，並推播、傳 LINE 給家人。\n不會打電話、不會通報 119。'),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
+      FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('開始')),
+    ],
+  ));
+  if (ok != true || !context.mounted) return;
+  try {
+    final r = await functions.httpsCallable('demoFall').call({'deviceId': deviceId});
+    final m = r.data as Map;
+    if (context.mounted) toast(context, m['robotPushed'] == true ? '已送出，機器人馬上開始' : '已送出，機器人最慢 1 分鐘內收到');
+  } catch (e) {
+    if (context.mounted) toast(context, '送出失敗：${errText(e)}');
+  }
+}
+
 class _EventTile extends StatelessWidget {
   const _EventTile({required this.deviceId, required this.id, required this.x});
   final String deviceId, id;
@@ -171,7 +197,7 @@ class _EventTile extends StatelessWidget {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         leading: Icon(Icons.circle, size: 12, color: st.$2),
         title: Text(st.$1, style: const TextStyle(fontWeight: FontWeight.w500)),
-        subtitle: Text('${fmtTime(x['start'])}｜${x['reasonLabel'] ?? x['reason']}'),
+        subtitle: Text('${fmtTime(x['start'])}｜${x['reasonLabel'] ?? x['reason']}${x['reason'] == 'DEMO' ? '（展示）' : ''}'),
         trailing: const Icon(Icons.chevron_right),
         onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => IncidentPage(deviceId: deviceId, incidentId: id))),
       ),

@@ -65,7 +65,7 @@ class IncidentPage extends StatelessWidget {
             ],
             _section(context, '事件摘要'),
             _row('事件時間', '${fmtTime(x['start'])}（${ago(x['start'] as num?)}）'),
-            _row('偵測原因', '${x['reasonLabel'] ?? x['reason']}'),
+            _row('偵測原因', '${x['reasonLabel'] ?? x['reason']}${x['reason'] == 'DEMO' ? '（展示：家屬 App 模擬跌倒）' : ''}'),
             _row('最後正常活動', lastWell == null ? '—' : '${fmtTime(lastWell)}（事件前約 ${gap! < 60 ? '$gap 秒' : '${gap ~/ 60} 分鐘'}）'),
             _row('處理結果', '${x['outcomeLabel'] ?? x['outcome']}'),
             if (x['cause'] is Map) ...[
