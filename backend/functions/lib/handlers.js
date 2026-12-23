@@ -127,6 +127,8 @@ async function heartbeat(deps, dev, body) {
     ok: true,
     paired: (dev.data.members || []).length > 0,
     incomingCall: await ringingCall(deps, dev),
+    // 家屬 App「模擬跌倒（展示）」：推播沒送到時的備援，機器人用 demoFallAt 去重
+    demoFallAt: dev.data.demoFallAt && deps.now() - dev.data.demoFallAt <= C.DEMO_FALL_TTL_MS ? dev.data.demoFallAt : null,
     config: await (async () => {
       const contacts = await contactsOf(deps, dev.data);
       // contacts：有電話的家人，機器人用來辨認來電是誰（陌生號碼會提醒小心詐騙）
@@ -811,6 +813,23 @@ async function ringingCall(deps, dev) {
   return c ? { callId: c.id, fromName: c.fromName, autoAnswer: !!c.autoAnswer } : null;
 }
 
+/**
+ * 展示用：家人在家屬 App 按「模擬跌倒」→ 機器人立刻走跌倒流程（事件原因 DEMO，不是測試：照常推播、傳 LINE；
+ * 機器人那邊不打電話給家人、不通報 119）。用推播叫醒機器人，推播沒送到時機器人下次心跳也會看到。
+ * 每 30 秒最多一次，避免連按。
+ */
+async function demoFall(deps, uid, data) {
+  const user = await userOf(deps, uid);
+  const dev = await deviceFor(deps, user, data.deviceId);
+  const now = deps.now();
+  if (dev.data.demoFallAt && now - dev.data.demoFallAt < 30 * 1000) throw new HttpError(429, "剛剛已經送出，請等 30 秒再試");
+  await dev.ref.set({ demoFallAt: now }, { merge: true });
+  const pushed = dev.data.fcmToken ? await deps.sendRobotPush(dev.data.fcmToken, { type: "demo_fall", at: String(now) }) : false;
+  const online = dev.data.lastSeen && now - dev.data.lastSeen < 2 * 60 * 1000;
+  await audit(deps, uid, "demoFall", { deviceId: dev.ref.id, pushed: !!pushed });
+  return { ok: true, robotPushed: !!pushed, robotOnline: !!online };
+}
+
 /** 新手引導最後一步：發一則「測試警報」給自己，確認手機會響（不會通知其他人或守護中心）。每分鐘最多一次。 */
 async function sendTestAlert(deps, uid, data) {
   const user = await userOf(deps, uid);
@@ -1107,5 +1126,5 @@ module.exports = {
   liveSession, liveTool, liveLog, LIVE_WS_URL, postIncidentUpdate, postFallCause, getFallStats,
   postReminders, updateReminders, applyReminderOps, getAiRules, updateAiRules, aiRulesOf,
   bindDevice, resolveIncident, updateDeviceConfig, createLineLinkCode, lineWebhook, onIncidentWritten, purgeExpired,
-  startVideoCall, endVideoCall, robotCall, robotStartCall, answerRobotCall, sendTestPush, deleteMyAccount, sendTestAlert, postHealth, createInviteCode, updateGuardians, updateMyProfile, ackIncident, escalateDue, notifyOffline, dailySummary, notifyUsers,
+  startVideoCall, endVideoCall, robotCall, robotStartCall, answerRobotCall, sendTestPush, deleteMyAccount, sendTestAlert, demoFall, postHealth, createInviteCode, updateGuardians, updateMyProfile, ackIncident, escalateDue, notifyOffline, dailySummary, notifyUsers,
 };

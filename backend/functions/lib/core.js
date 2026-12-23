@@ -7,7 +7,7 @@ const crypto = require("crypto");
 const PAIRING_TTL_MS = 10 * 60 * 1000;      // 配對碼 10 分鐘有效
 const RETENTION_DAYS = 90;                  // 事件照片與骨架預設保存 90 天
 const OUTCOMES = ["PENDING", "CANCELLED", "ALERTED"];
-const REASONS = ["LYING", "LYING_FOUND", "VANISH", "CHAT", "RADAR", "BUTTON", "AMBULANCE", "TEST"];
+const REASONS = ["LYING", "LYING_FOUND", "VANISH", "CHAT", "RADAR", "BUTTON", "AMBULANCE", "TEST", "DEMO"];
 const ESCALATE_MS = 3 * 60 * 1000;          // 家人 3 分鐘沒按「我來處理」就通知下一位
 const OFFLINE_MS = 30 * 60 * 1000;          // 機器人超過 30 分鐘沒心跳＝離線
 const HR_KEEP_MS = 2 * 3600 * 1000;         // 心率樣本只保留最近 2 小時（給事件報告用）
@@ -64,6 +64,8 @@ function validateIncident(body, deviceId) {
     chassis: String(body.chassis || ""),
     // 測試事件（機器人在「暫停」中、或按「模擬跌倒」）：照樣記錄，但不通知任何人
     test: body.test === true || body.reason === "TEST",
+    // 展示用（家屬 App 按「模擬跌倒」）：照常通知，推播看起來跟真的一樣；事件報告標「展示」
+    demo: body.reason === "DEMO",
     dialog: (body.dialog || []).slice(0, 50).map((d) => ({ t: Number(d.t) || 0, who: String(d.who || "").slice(0, 40), text: String(d.text || "").slice(0, 500) })),
   };
   const full = { ...body };
@@ -77,7 +79,8 @@ function notificationFor(prev, next, elderName) {
   const who = elderName || "長者";
   const was = prev ? prev.outcome : null;
   if (!prev) {
-    return { level: "info", title: "機器人正在確認狀況", body: `偵測到${who}可能跌倒（${next.reasonLabel || next.reason}），正在詢問中。` };
+    const label = next.reason === "DEMO" ? "偵測到疑似跌倒" : (next.reasonLabel || next.reason);
+    return { level: "info", title: "機器人正在確認狀況", body: `偵測到${who}可能跌倒（${label}），正在詢問中。` };
   }
   if (was !== "ALERTED" && next.outcome === "ALERTED") {
     return { level: "critical", title: `緊急：${who}可能跌倒且沒有回應`, body: "請立即聯絡或前往查看。守護中心已同步收到。" };
@@ -216,6 +219,7 @@ function elderProfile(input) {
 
 // ------------------------------------------------------------------ 視訊通話（Agora）
 const CALL_RING_MS = 45 * 1000;    // 響 45 秒沒接就算未接
+const DEMO_FALL_TTL_MS = 60 * 1000; // 展示用模擬跌倒：心跳備援 60 秒內有效
 const CALL_TOKEN_SEC = 2 * 3600;   // 通話憑證 2 小時有效
 const ROBOT_UID = 100;              // 機器人在通話頻道裡的編號；家人用 1～99
 /** 產生加入 Agora 頻道的憑證（金鑰只在後端）。 */
@@ -225,7 +229,7 @@ function agoraToken(appId, cert, channel, uid) {
 }
 
 module.exports = {
-  CALL_RING_MS, ROBOT_UID, agoraToken,
+  CALL_RING_MS, DEMO_FALL_TTL_MS, ROBOT_UID, agoraToken,
   elderProfile,
   ESCALATE_MS, OFFLINE_MS, RELATIONS, DEFAULT_PREFS, ACTIVITIES, NOTICE_KINDS, NOTICE_GAP_MS, prefsOf, guardianOrder, centerEnabled, escalationStep,
   vitalsAround, mergeHeartRate, taipeiDayStart, normalizePhone,

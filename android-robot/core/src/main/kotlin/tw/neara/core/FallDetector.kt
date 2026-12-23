@@ -49,6 +49,8 @@ enum class FallReason(val label: String, val byElder: Boolean = false) {
     BUTTON("長輩按下「我需要幫忙」", byElder = true),
     AMBULANCE("長輩喊「救護車」", byElder = true),
     TEST("（測試）模擬跌倒"),
+    /** 展示用：家屬 App 按「模擬跌倒」。照常通知家人（推播、LINE），但機器人不打電話、不通報 119；事件報告標「展示」。 */
+    DEMO("偵測到疑似跌倒"),
     ;
 
     /**

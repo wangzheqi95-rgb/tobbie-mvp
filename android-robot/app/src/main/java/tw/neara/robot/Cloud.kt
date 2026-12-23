@@ -54,6 +54,8 @@ class Cloud(private val prefs: Prefs, private val filesDir: File) {
         val resolved: List<String> = emptyList(), val acked: Map<String, String> = emptyMap(), val paired: Boolean? = null, val incoming: IncomingCall? = null,
         /** 雲端的提醒（家屬 App 和機器人共用）；null＝連不上，或雲端還沒有提醒欄位。 */
         val reminders: JSONArray? = null, val ok: Boolean = false,
+        /** 家屬 App 按「模擬跌倒（展示）」的時間（推播沒送到時的備援）。 */
+        val demoFallAt: Long? = null,
     )
 
     /** 撥號清單（依監護人順序）：名字＋電話。 */
@@ -92,6 +94,7 @@ class Cloud(private val prefs: Prefs, private val filesDir: File) {
                 if (r.has("paired")) r.optBoolean("paired") else null,
                 r.optJSONObject("incomingCall")?.let { IncomingCall(it.optString("callId"), it.optString("fromName", "家人"), it.optBoolean("autoAnswer")) },
                 cloudReminders, ok = true,
+                demoFallAt = r.optLong("demoFallAt", 0L).takeIf { it > 0 },
             )
         }.onFailure { lastError = it.message }.getOrDefault(Beat())
     }

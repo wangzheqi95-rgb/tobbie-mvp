@@ -32,6 +32,7 @@ const APP_ACTIONS = {
   updateMyProfile: H.updateMyProfile,
   ackIncident: H.ackIncident,
   sendTestAlert: H.sendTestAlert,
+  demoFall: H.demoFall,
   startVideoCall: H.startVideoCall,
   endVideoCall: H.endVideoCall,
   answerRobotCall: H.answerRobotCall,

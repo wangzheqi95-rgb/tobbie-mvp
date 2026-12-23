@@ -35,6 +35,7 @@ class Prefs(ctx: Context) {
     var followTorsoPct: Int by int("followTorsoPct", 20)       // 長輩身體（軀幹）小於畫面高度幾 % 就往前（20 ≈ 2 公尺）
     var followBackUp: Boolean by bool("followBackUp", true)    // 長輩太近（約 1 公尺內）時慢慢往後退
     var visionLog: Boolean by bool("visionLog", false)         // 辨識紀錄（除錯用）：模型每一幀看到什麼、跟隨怎麼動，存在手機
+    var demoMode: Boolean by bool("demoMode", false) // 展示模式：底座不動；鏡頭偵測的跌倒照常通知家人；不打電話給家人
     var chassisPaused: Boolean by bool("chassisPaused", false) // 暫停底盤（維護面板）：S6 不動；鏡頭偵測的跌倒不通知，長輩自己求救照常通知
     var s6SavedVolume: Int by int("s6SavedVolume", 50)         // 連上 S6 前它原本的語音音量（App 關閉時還原）
     var useFrontCamera: Boolean by bool("frontCamera2", true)  // 前鏡頭：跟表情臉同一面，看著長輩（換過 key，舊設定一律改成前鏡頭）

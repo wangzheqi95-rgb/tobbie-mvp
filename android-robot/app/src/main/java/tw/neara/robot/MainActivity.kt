@@ -218,6 +218,7 @@ class MainActivity : AppCompatActivity(), CareUi {
 
         // 視訊來電：推播（FCM）或心跳都會送到這裡
         lifecycleScope.launch { CallBus.calls.collect { onIncoming(it) } }
+        lifecycleScope.launch { DemoBus.requests.collect { if (::care.isInitialized) care.demoFall(it) } }
         runCatching { FirebaseMessaging.getInstance().token.addOnSuccessListener { prefs.fcmToken = it } }
             .onFailure { Log.w(CareController.TAG, "沒有 google-services.json：視訊來電改由心跳偵測（最多延遲 1 分鐘）") }
 
@@ -257,6 +258,8 @@ class MainActivity : AppCompatActivity(), CareUi {
     override fun onResume() {
         super.onResume()
         if (prefs.kioskLock) runCatching { startLockTask() } // 螢幕固定：長者不會不小心跳出 App
+        // 展示模式：底座一律暫停（不跟著觀眾轉）
+        if (prefs.demoMode && !prefs.chassisPaused && ::care.isInitialized) { setChassisPaused(true); log("展示模式：底座已暫停") }
         // 辨識紀錄：從設定頁回來時依開關開或關
         if (::care.isInitialized) {
             if (prefs.visionLog && care.vision == null) { care.vision = VisionRecorder(this); log("辨識紀錄：開始記錄") }
@@ -475,7 +478,7 @@ class MainActivity : AppCompatActivity(), CareUi {
     /** 維護面板固定顯示底盤狀態，加上暫停中與否。 */
     private fun showChassis(state: String) = runOnUiThread {
         chassisState = state
-        chassisStatus.text = "底盤：$state" + if (prefs.chassisPaused) "（暫停中：不動；鏡頭偵測的跌倒不通知家人，長輩自己求救照常通知）" else ""
+        chassisStatus.text = "底盤：$state" + when { prefs.demoMode -> "（展示模式：底座不動；跌倒照常通知家人，不打電話）"; prefs.chassisPaused -> "（暫停中：不動；鏡頭偵測的跌倒不通知家人，長輩自己求救照常通知）"; else -> "" }
         btnPause.text = if (prefs.chassisPaused) "恢復底盤" else "暫停底盤"
     }
 

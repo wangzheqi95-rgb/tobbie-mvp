@@ -426,3 +426,25 @@ test("人臉辨識同意：家人開關會記錄誰、何時，機器人心跳�
   assert.equal(hb.config.faceRecognition, true);
   await assert.rejects(H.updateDeviceConfig(d, "stranger", { deviceId: devId, faceRecognition: true }), /沒有權限/);
 });
+
+test("展示：家屬按模擬跌倒 → 推播機器人＋心跳備援；30 秒內不能連按；DEMO 事件照常通知", async () => {
+  const { f, d, devId, auth } = await setup();
+  await H.route(d, req("POST", "/api/device/heartbeat", { fcmToken: "robot-token" }, auth));
+  const r = await H.demoFall(d, "mei", { deviceId: devId });
+  assert.equal(r.robotPushed, true);
+  assert.equal(r.robotOnline, true);
+  const at = f.store.docs.get(`devices/${devId}`).demoFallAt;
+  assert.deepEqual(f.sent.robot.at(-1), { token: "robot-token", data: { type: "demo_fall", at: String(at) } });
+  const hb = await H.route(d, req("POST", "/api/device/heartbeat", {}, auth));
+  assert.equal(hb.demoFallAt, at, "推播沒到時心跳也看得到");
+  await assert.rejects(H.demoFall(d, "mei", { deviceId: devId }), /30 秒/);
+  await assert.rejects(H.demoFall(d, "stranger", { deviceId: devId }), /沒有權限/);
+  f.advance(61 * 1000);
+  const hb2 = await H.route(d, req("POST", "/api/device/heartbeat", {}, auth));
+  assert.equal(hb2.demoFallAt, null, "超過 60 秒就不再給");
+  const v = C.validateIncident({ schema: "neara.incident.v1", id: "NEARA-demo-1", deviceId: devId, reason: "DEMO", reasonLabel: "展示：遠端模擬跌倒", start: 1, outcome: "PENDING" }, devId);
+  assert.deepEqual(v.errs, []);
+  assert.equal(v.summary.test, false, "展示事件不是測試：照常通知");
+  assert.equal(v.summary.demo, true);
+  assert.match(C.notificationFor(null, v.summary, "王阿嬤").body, /（偵測到疑似跌倒）/, "推播跟真的一樣");
+});

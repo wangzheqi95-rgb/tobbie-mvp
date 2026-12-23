@@ -143,6 +143,7 @@ exports.updateGuardians = callable(H.updateGuardians);     // 通知順序、稱
 exports.updateMyProfile = callable(H.updateMyProfile);     // 電話、名稱、通知偏好
 exports.ackIncident = callable(H.ackIncident);             // 「我來處理」
 exports.sendTestAlert = callable(H.sendTestAlert);
+exports.demoFall = callable(H.demoFall); // 家屬 App「模擬跌倒（展示）」
 exports.startVideoCall = callable(H.startVideoCall, { secrets: [AGORA_APP_ID, AGORA_APP_CERT] }); // 視訊通話
 exports.endVideoCall = callable(H.endVideoCall);
 exports.getFallStats = callable(H.getFallStats);

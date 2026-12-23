@@ -550,6 +550,15 @@ class CareController(
     // ---------------------------------------------------------------- 跌倒流程
     fun testFall() = fall(detector.lastPx, FallReason.TEST)
 
+    /** 家屬 App「模擬跌倒（展示）」：同一個指令（推播＋心跳）只做一次。 */
+    private var lastDemoAt = 0L
+    fun demoFall(at: Long) {
+        if (at <= lastDemoAt) return
+        lastDemoAt = at
+        ui.log("家屬 App 送來「模擬跌倒（展示）」")
+        fall(detector.lastPx, FallReason.DEMO)
+    }
+
     private fun dirFor(px: Double): Char? {
         var d = when { px < 0.4 -> 'L'; px > 0.6 -> 'R'; else -> null }
         // 分析用的畫面沒有鏡像：人在畫面左邊＝在機器人左邊（2026-12-06 實測：之前前鏡頭多對調一次，轉反了）
@@ -571,7 +580,7 @@ class CareController(
         val t = now()
         val inc = Incident(Incident.newId(prefs.deviceId, t), prefs.deviceId, reason, t,
             detector.lastWellMs.takeIf { it > 0 }, prefs.profile, chassis.name, frameW, frameH, ring.snapshot())
-        inc.test = reason.isTest(prefs.chassisPaused) // 模擬跌倒、暫停中鏡頭偵測的跌倒：照樣記錄，不通知家人；長輩自己求救一律通知
+        inc.test = reason.isTest(prefs.chassisPaused && !prefs.demoMode) // 展示模式：底座不動，但鏡頭偵測的跌倒照常通知； 模擬跌倒、暫停中鏡頭偵測的跌倒：照樣記錄，不通知家人；長輩自己求救一律通知
         val jpeg = withContext(Dispatchers.Default) { snapshot()?.let { jpegOf(it) } }
         incident = inc; collecting += inc
         val framesAtEvent = frameRing.snapshot()
@@ -646,7 +655,8 @@ class CareController(
         alarmBurst()
         if (state != CareState.ALERT) return
         // 自動撥號：先撥第 1 位，之後由心跳每 10 秒檢查要不要撥下一位
-        callList = if (prefs.autoCall && !inc.test) cloud.callList() else emptyList() // 測試事件不打電話給家人
+        // 測試事件、展示（模擬跌倒、展示模式）不打電話給家人
+        callList = if (prefs.autoCall && !inc.test && !prefs.demoMode && reason != FallReason.DEMO) cloud.callList() else emptyList()
         callPlan = CallPlan(callList.size)
         callTick(inc)
         alertCompanion(inc, reason)
@@ -1452,6 +1462,7 @@ class CareController(
             while (pendingHours.size > 48) pendingHours.removeAt(0)
             beat.paired?.let { ui.paired(it) }
             beat.incoming?.let { CallBus.post(it) } // 推播沒送到時的備援
+            beat.demoFallAt?.let { DemoBus.post(it) }
             val inc = incident
             if (state == CareState.ALERT && inc != null) {
                 beat.acked[inc.id]?.let { onAcked(inc, it) }

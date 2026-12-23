@@ -17,5 +17,6 @@ class NearaMessagingService : FirebaseMessagingService() {
         if (d["type"] == "call" && !d["callId"].isNullOrBlank()) {
             CallBus.post(IncomingCall(d["callId"]!!, d["fromName"] ?: "家人", d["autoAnswer"] == "1"))
         }
+        if (d["type"] == "demo_fall") d["at"]?.toLongOrNull()?.let { DemoBus.post(it) }
     }
 }
