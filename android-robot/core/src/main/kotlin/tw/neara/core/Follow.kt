@@ -201,7 +201,7 @@ data class ServoConfig(
     val far: Double = 0.20, val farStop: Double = 0.28,
     val back: Double = 0.40, val backStop: Double = 0.35,
     val backEnabled: Boolean = true,
-    val forwardV: Double = 0.12, val backV: Double = 0.08,
+    val forwardV: Double = 0.12, val backV: Double = 0.12, // 後退調到跟前進一樣快（2026-12-24 使用者要求；S6 後退看不到後面，現場後方要留空間）
 )
 
 class FollowServo(var cfg: ServoConfig = ServoConfig()) {
