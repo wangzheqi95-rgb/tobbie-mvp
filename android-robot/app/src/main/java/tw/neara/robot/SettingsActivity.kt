@@ -209,7 +209,7 @@ class SettingsActivity : AppCompatActivity() {
             }
         })
         check("警報時用這支手機的 SIM 卡撥給家人（開擴音）", { prefs.autoCall }, { prefs.autoCall = it })
-        check("展示模式（demo 用）：底座不動；鏡頭偵測到的跌倒照常推播家屬 App、傳 LINE；不打電話給家人、不通報 119", { prefs.demoMode }, { prefs.demoMode = it })
+        check("展示模式（demo 用）：鏡頭偵測到的跌倒照常推播家屬 App、傳 LINE（暫停底盤時也一樣）；不打電話給家人、不通報 119", { prefs.demoMode }, { prefs.demoMode = it })
         hint("撥號順序和電話由家屬 App 的「通知與監護人」設定，每 3 分鐘沒人接手就撥下一位。需要插 SIM 卡並允許「電話」權限。")
         CheckBox(this).apply {
             text = "允許真的撥 119（正式交給長輩使用時才打開）"
